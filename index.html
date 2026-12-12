@@ -2208,10 +2208,11 @@ h1,h2,h3,.modal h3,.page-header-title,.lot-title,.app-logo h1{font-family:var(--
   <div id="reformeResultBox" style="background:linear-gradient(135deg,#f0fdf4,#e8f5e9);border:2px solid var(--g3);border-radius:12px;padding:14px;margin-bottom:12px">
     <div style="font-weight:700;font-size:12px;color:var(--g1);margin-bottom:10px">📊 Résultat calculé</div>
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;text-align:center">
+      <div style="background:#fff;border-radius:8px;padding:8px"><div style="font-size:18px;font-weight:700;color:var(--text2)" id="rAvant">0</div><div style="font-size:10px;color:var(--text3)">Restant avant</div></div>
       <div style="background:#fff;border-radius:8px;padding:8px"><div style="font-size:18px;font-weight:700;color:var(--g1)" id="rNbTetes">0</div><div style="font-size:10px;color:var(--text3)">Têtes sorties</div></div>
       <div style="background:#fff;border-radius:8px;padding:8px"><div style="font-size:18px;font-weight:700;color:var(--blue)" id="rPoidsTotal">0 kg</div><div style="font-size:10px;color:var(--text3)">Poids total</div></div>
       <div style="background:#fff;border-radius:8px;padding:8px"><div style="font-size:18px;font-weight:700;color:var(--g2)" id="rRecette">0 F</div><div style="font-size:10px;color:var(--text3)">Recette totale</div></div>
-      <div style="background:#fff;border-radius:8px;padding:8px"><div style="font-size:18px;font-weight:700;color:var(--amber-d)" id="rVivants">0</div><div style="font-size:10px;color:var(--text3)">Restant bâtiment</div></div>
+      <div style="background:#fff;border-radius:8px;padding:8px"><div style="font-size:18px;font-weight:700;color:var(--amber-d)" id="rVivants">0</div><div style="font-size:10px;color:var(--text3)">Restant après</div></div>
     </div>
   </div>
 
@@ -15844,13 +15845,17 @@ window.calcReforme = function() {
   else if (mode === 'vivant') recette = recViv;
   else recette = recAbat + recViv;
 
-  const restants = Math.max(0, (kpi?.vivants || 0) - nbTetes);
+  const avant = kpi?.vivants || 0;
+  const restants = Math.max(0, avant - nbTetes);
 
   const set = (id, val) => { const el = document.getElementById(id); if(el) el.textContent = val; };
   set('rNbTetes', nbTetes);
   set('rPoidsTotal', ((poidsVif||0) + (poidsVivant||0)).toFixed(1) + ' kg');
   set('rRecette', Math.round(recette).toLocaleString() + ' F');
   set('rVivants', restants);
+  set('rAvant', avant);
+  const rv = document.getElementById('rVivants');
+  if (rv) rv.style.color = nbTetes > avant ? 'var(--red,#dc2626)' : 'var(--amber-d)';
 };
 
 window.saveReforme = async function() {
