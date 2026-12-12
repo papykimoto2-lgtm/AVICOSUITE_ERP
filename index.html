@@ -15922,6 +15922,12 @@ async function renderLotReforme(lot, kpi, el) {
       ? (s.prixUnite||0).toLocaleString() + ' F/bête'
       : (s._src === 'vivant' ? (s.prixVivant ? s.prixVivant.toLocaleString() + ' F/kg vif' : '—') : (s.prixCarcasse ? s.prixCarcasse.toLocaleString() + ' F/kg carc.' : '—'));
     return `<tr>
+      <td style="white-space:nowrap;position:sticky;left:0;background:#fff;z-index:1">
+        <button class="btn btn-xs btn-gh" onclick="editSortie(${s.id},'${s._src}')" title="Modifier"><i class="fas fa-pen"></i></button>
+        <button class="btn btn-xs btn-gh" onclick="imprimerSortie(${s.id},'${s._src}')" title="Imprimer la facture"><i class="fas fa-print"></i></button>
+        <button class="btn btn-xs btn-gh" style="color:#25D366" onclick="envoyerSortieWhatsApp(${s.id},'${s._src}')" title="Envoyer par WhatsApp"><i class="fab fa-whatsapp"></i></button>
+        <button class="btn-del" onclick="delSortie(${s.id},'${s._src}')" title="Supprimer"><i class="fas fa-trash"></i></button>
+      </td>
       <td style="color:var(--text3)">${s.date||'—'}</td>
       <td>${modeLabel}</td>
       <td style="font-weight:700">${s.nbTetes||0} têtes</td>
@@ -15930,12 +15936,6 @@ async function renderLotReforme(lot, kpi, el) {
       <td style="font-weight:700;color:var(--g2)">${(s.recetteTotale||0).toLocaleString()} F</td>
       <td style="font-size:11px;color:var(--text3)">${esc(s.ref||'—')}</td>
       <td style="font-size:11px;color:var(--text3);max-width:120px">${esc(s.observations||'—')}</td>
-      <td>
-        <button class="btn btn-xs btn-gh" onclick="editSortie(${s.id},'${s._src}')" title="Modifier"><i class="fas fa-pen"></i></button>
-        <button class="btn btn-xs btn-gh" onclick="imprimerSortie(${s.id},'${s._src}')" title="Imprimer la facture"><i class="fas fa-print"></i></button>
-        <button class="btn btn-xs btn-gh" style="color:#25D366" onclick="envoyerSortieWhatsApp(${s.id},'${s._src}')" title="Envoyer par WhatsApp"><i class="fab fa-whatsapp"></i></button>
-        <button class="btn-del" onclick="delSortie(${s.id},'${s._src}')" title="Supprimer"><i class="fas fa-trash"></i></button>
-      </td>
     </tr>`;
   }).join('');
 
@@ -15996,9 +15996,9 @@ async function renderLotReforme(lot, kpi, el) {
         </button>
       </div>
       ${allSorties.length > 0 ? `
-      <div class="card-bd tbl-wrap">
+      <div class="card-bd tbl-wrap" style="touch-action:pan-x pan-y">
         <table class="tbl">
-          <thead><tr><th>Date</th><th>Mode</th><th>Têtes</th><th>Poids</th><th>Prix</th><th>Recette</th><th>Référence</th><th>Observations</th><th></th></tr></thead>
+          <thead><tr><th style="position:sticky;left:0;background:#f3f4f6;z-index:1">Actions</th><th>Date</th><th>Mode</th><th>Têtes</th><th>Poids</th><th>Prix</th><th>Recette</th><th>Référence</th><th>Observations</th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>` : `
