@@ -2165,7 +2165,7 @@ h1,h2,h3,.modal h3,.page-header-title,.lot-title,.app-logo h1{font-family:var(--
     <div class="fg"><label>Date *</label><input id="reformeDate" type="date"></div>
     <div class="fg"><label>Référence</label><input id="reformeRef" placeholder="REF-2025-001"></div>
     <div class="fg"><label>Client / Acheteur</label><select id="reformeClientId"><option value="">— Aucun —</option></select></div>
-    <div class="fg" id="reformeNbTetesRow"><label>Nb animaux sortis *</label><input id="reformeNbTetes" type="number" placeholder="0" min="1" oninput="calcReforme()"></div>
+    <div class="fg" id="reformeNbTetesRow"><label>Nb animaux sortis *</label><input id="reformeNbTetes" type="number" placeholder="0" min="1" oninput="calcReforme()" onchange="if(window._kpi&&+this.value>window._kpi.vivants){this.value=window._kpi.vivants;calcReforme();toast('Limité à l\'effectif restant','warn')}"></div>
   </div>
 
   <!-- SECTION ABATTAGE -->
@@ -6166,6 +6166,8 @@ window.saveAbattage=async()=>{
   const kg=parseFloat(document.getElementById('aPoids').value)||0;
   const nb=parseInt(document.getElementById('aNb').value)||0;
   if(!date||kg<=0){toast('Date et poids requis','err');return;}
+  const dispo=(window._kpi||{}).vivants;
+  if(dispo!=null&&nb>dispo){toast(`Impossible : ${nb} animaux saisis, effectif restant ${dispo}`,'err');return;}
   const vente=document.getElementById('aVente').value==='unite'?'unite':'kg';
   const prix=parseFloat(document.getElementById('aPrix').value)||0;
   if(vente==='unite'&&(prix<=0||nb<1)){toast('Prix par bête et nb animaux requis','err');return;}
@@ -15872,7 +15874,7 @@ window.saveReforme = async function() {
 
   const kpi = window._kpi;
   if (nbTetes > (kpi?.vivants || 0)) {
-    if (!confirm(`Attention : vous saisissez ${nbTetes} têtes alors que l'effectif vivant est ${kpi?.vivants}. Continuer ?`)) return;
+    toast(`Impossible : ${nbTetes} têtes saisies, effectif restant ${kpi?.vivants || 0}`, 'err'); return;
   }
 
   const ref = document.getElementById('reformeRef').value.trim();
