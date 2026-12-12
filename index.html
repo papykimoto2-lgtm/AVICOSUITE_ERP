@@ -2404,6 +2404,7 @@ const S={
   INVENTAIRES:'inventaires_stock',   // Sessions d'inventaire physique (théorique/compté/écarts)
   PAIE:'paie_bulletins',             // Bulletins de paie mensuels (RH)
   DEVIS:'devis',                     // Devis clients (offres de prix, sans retenue de stock)
+  FACT_SORTIE:'fact_sortie',         // Factures de sortie groupées (numéro séquentiel, multi-lots)
   RESERVATIONS:'reservations',       // Réservations produits (stock futur avant commande ferme)
   ECRITURES:'compta_ecritures',       // Écritures comptables SYSCOHADA (journal général)
   RAPPORT_CONFIG:'rapport_config',    // Config envoi auto rapports — lue par l'Edge Function cron serveur
@@ -2450,6 +2451,7 @@ const STORES_DEF=[
   [S.PAIE,'staffId'],
   [S.RESERVATIONS,'clientId'],
   [S.DEVIS,'clientId'],
+  [S.FACT_SORTIE,'clientId'],
   [S.RAPPORT_CONFIG,null],
   [S.ECRITURES,'piece'],
   [S.FINBANDE,null]
@@ -16467,7 +16469,7 @@ function factureSortieTotaux(R, V) {
 }
 // ── Facture de sortie : une ou plusieurs sorties (lots différents) d'un même client ──
 function groupeSortie(rec, R, V, lotNom) {
-  return { lotNom: lotNom || '', date: rec.date || '', ref: rec.ref || '', observations: rec.observations || '', R, V, T: factureSortieTotaux(R, V) };
+  return { cle: rec.ref ? [rec.clientId || 0, rec.flockId, rec.date, rec.ref].join('|') : (R ? 'R' + R.id : 'V' + V?.id), lotNom: lotNom || '', date: rec.date || '', ref: rec.ref || '', observations: rec.observations || '', R, V, T: factureSortieTotaux(R, V) };
 }
 function totauxGroupes(gs) {
   const sum = k => gs.reduce((a, g) => a + (g.T[k] || 0), 0);
@@ -16482,7 +16484,7 @@ function totauxGroupes(gs) {
     lots: uniq(g => g.lotNom), dates: uniq(g => g.date), refs: uniq(g => g.ref)
   };
 }
-function factureSortieHtml(gs, c, cfg) {
+function factureSortieHtml(gs, c, cfg, num) {
   const F = n => Math.round(n || 0).toLocaleString('fr-FR');
   const multi = gs.length > 1, G = totauxGroupes(gs);
   const lignes = [];
@@ -16500,7 +16502,8 @@ function factureSortieHtml(gs, c, cfg) {
   });
   const pertes = gs.reduce((a, g) => a + (g.R?.pertesSanit || 0), 0);
   const obs = gs.map(g => g.observations ? (multi ? esc(g.lotNom) + ' : ' : '') + esc(g.observations) : '').filter(Boolean).join(' — ');
-  const label = G.refs.join(' · ');
+  const label = num || G.refs.join(' · ');
+  const sousLabel = num && G.refs.length ? 'Sorties : ' + G.refs.join(' · ') : '';
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(label || 'Facture de sortie')}</title><style>
     body{font-family:Arial,sans-serif;font-size:12px;color:#222;margin:0;padding:20px}
     .doc{max-width:700px;margin:0 auto}
@@ -16515,7 +16518,7 @@ function factureSortieHtml(gs, c, cfg) {
   </style></head><body>
   <div class="preview-bar"><span>📄 Aperçu avant impression</span><button onclick="window.print()">🖨️ Imprimer</button></div>
   <div class="doc">
-    <div class="hdr">${buildEmetteurHeader(cfg, true)}<div style="text-align:right"><div class="doc-type">FACTURE DE SORTIE</div><div style="font-size:11px;color:#888">${esc(label)}</div></div></div>
+    <div class="hdr">${buildEmetteurHeader(cfg, true)}<div style="text-align:right"><div class="doc-type">FACTURE DE SORTIE</div><div style="font-size:13px;font-weight:700;color:#222">${esc(label)}</div>${sousLabel ? `<div style="font-size:10px;color:#888">${esc(sousLabel)}</div>` : ''}</div></div>
     <table><tr><th>${G.lots.length > 1 ? 'Lots' : 'Lot'}</th><td>${esc(G.lots.join(', '))}</td><th>Date${G.dates.length > 1 ? 's' : ''}</th><td>${esc(G.dates.join(', ') || '—')}</td></tr>
     <tr><th>Client</th><td>${esc(c.nom || '—')}</td><th>Téléphone</th><td>${esc(c.tel || '—')}</td></tr>
     ${G.paie.length ? `<tr><th>Paiement</th><td colspan="3">${esc(G.paie.join(' / '))}</td></tr>` : ''}</table>
@@ -16529,7 +16532,7 @@ function factureSortieHtml(gs, c, cfg) {
     ${obs ? `<p style="font-size:11px;color:#555"><strong>Observations :</strong> ${obs}</p>` : ''}
   </div></body></html>`;
 }
-function texteSortieWhatsApp(gs, c, cfg) {
+function texteSortieWhatsApp(gs, c, cfg, num) {
   const F = n => Math.round(n || 0).toLocaleString('fr-FR');
   const G = totauxGroupes(gs), multi = gs.length > 1, lignes = [];
   gs.forEach(g => {
@@ -16538,7 +16541,7 @@ function texteSortieWhatsApp(gs, c, cfg) {
     if (g.V) lignes.push('• 🐓 Vivant' + tag + ' × ' + (g.V.nbTetes || 0) + (g.V.venteViv === 'unite' ? ' à ' + F(g.V.prixUnite) + ' F/bête' : (g.V.poidsVivant ? ' — ' + g.V.poidsVivant + ' kg vif' : '')) + ' — ' + F(g.V.recetteTotale) + ' F');
     if (g.T.frais) lignes.push('• 🚚 Livraison' + tag + ' — ' + F(g.T.frais) + ' F');
   });
-  return '🧾 *FACTURE DE SORTIE*\n' + G.refs.join(' · ') + '\n' + (cfg.nomExploitation || '') + '\n━━━━━━━━━━━━━━━━\n'
+  return '🧾 *FACTURE DE SORTIE*\n' + (num ? num + '\n' : G.refs.join(' · ') + '\n') + (cfg.nomExploitation || '') + '\n━━━━━━━━━━━━━━━━\n'
     + 'Bonjour ' + (c.nom || '') + ',\n\n' + (G.lots.length ? 'Lot' + (G.lots.length > 1 ? 's' : '') + ' ' + G.lots.join(', ') + ' — ' : '') + G.dates.join(', ') + '\n' + lignes.join('\n') + '\n\n'
     + (G.tvaApp ? 'Total HT : ' + F(G.baseHT) + ' F\nTVA' + (G.taux != null ? ' ' + G.taux + '%' : '') + ' : ' + F(G.tva) + ' F\n' : '')
     + 'Total' + (G.tvaApp ? ' TTC' : '') + ' : *' + F(G.ttc) + ' F*\nEnlèvement : ' + G.enlev.join(' / ')
@@ -16570,9 +16573,30 @@ window.envoyerSortieWhatsApp = async function(id, src) {
 };
 
 // ── Facture groupée : toutes les sorties d'un client, lots différents confondus ──
-window._factGroupee = { groupes: [], clients: [], cfg: null };
+window._factGroupee = { groupes: [], clients: [], cfg: null, facts: [] };
+// Numéro séquentiel annuel FSG-AAAA-NNN. Même sélection de sorties = même numéro (réimpression sans doublon).
+async function numeroFactureGroupee(gs) {
+  const cles = gs.map(g => g.cle).sort();
+  const facts = await getAll(S.FACT_SORTIE);
+  const meme = facts.find(f => (f.cles || []).slice().sort().join('#') === cles.join('#'));
+  if (meme) return meme.num;
+  const annee = new Date().getFullYear(), pref = 'FSG-' + annee + '-';
+  const dernier = facts.filter(f => (f.num || '').startsWith(pref)).reduce((m, f) => Math.max(m, parseInt(f.num.slice(pref.length)) || 0), 0);
+  const num = pref + String(dernier + 1).padStart(3, '0');
+  const G = totauxGroupes(gs);
+  await addRec(S.FACT_SORTIE, { num, date: new Date().toISOString().slice(0, 10), clientId: gs[0].clientId, cles, refs: G.refs, ttc: Math.round(G.ttc), ts: Date.now() });
+  return num;
+}
+async function renderFactGroupeeApres() {
+  const f = window._factGroupee, facts = await getAll(S.FACT_SORTIE);
+  f.groupes.forEach(g => { g.factNum = (facts.find(x => (x.cles || []).includes(g.cle)) || {}).num || ''; });
+  const sel = new Set(fgSelection().map(g => g.cle));
+  renderFactGroupee();
+  document.querySelectorAll('#fgListe .fgChk').forEach(e => { e.checked = sel.has(f.groupes[+e.value].cle); });
+  majTotalFactGroupee();
+}
 window.openFactureGroupee = async function() {
-  const [refs, vivs, lots, clients, cfg] = await Promise.all([getAll(S.REFORME), getAll(S.VENTE_VIVANT), getAll(S.FLOCKS), getAll(S.CLIENTS), getExploitationSettings()]);
+  const [refs, vivs, lots, clients, cfg, facts] = await Promise.all([getAll(S.REFORME), getAll(S.VENTE_VIVANT), getAll(S.FLOCKS), getAll(S.CLIENTS), getExploitationSettings(), getAll(S.FACT_SORTIE)]);
   const lotNom = id => lots.find(l => l.id === id)?.nom || ('Lot ' + id);
   const map = new Map();
   const cle = (r, t) => r.ref ? [r.clientId || 0, r.flockId, r.date, r.ref].join('|') : t + r.id;
@@ -16580,7 +16604,8 @@ window.openFactureGroupee = async function() {
   vivs.forEach(v => { if (!v.clientId) return; const k = cle(v, 'V'); const e = map.get(k) || { rec: v }; e.V = v; map.set(k, e); });
   const groupes = [...map.values()].map(e => Object.assign(groupeSortie(e.rec, e.R, e.V, lotNom(e.rec.flockId)), { clientId: e.rec.clientId }))
     .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
-  window._factGroupee = { groupes, clients, cfg };
+  groupes.forEach(g => { g.factNum = (facts.find(f => (f.cles || []).includes(g.cle)) || {}).num || ''; });
+  window._factGroupee = { groupes, clients, cfg, facts };
   let ov = document.getElementById('ovFactGroupee');
   if (!ov) {
     ov = document.createElement('div'); ov.className = 'overlay'; ov.id = 'ovFactGroupee';
@@ -16605,8 +16630,8 @@ window.renderFactGroupee = function() {
   const F = n => Math.round(n || 0).toLocaleString('fr-FR');
   document.getElementById('fgListe').innerHTML = !cid ? '<div style="color:var(--text3)">Choisissez un client pour lister ses sorties (tous lots).</div>'
     : (gs.length ? gs.map((g, i) => `<label style="display:flex;gap:10px;align-items:center;padding:8px;border:1px solid var(--border,#e5e7eb);border-radius:8px;margin-bottom:6px;cursor:pointer">
-      <input type="checkbox" class="fgChk" value="${window._factGroupee.groupes.indexOf(g)}" checked onchange="majTotalFactGroupee()">
-      <span style="flex:1"><b>${esc(g.lotNom)}</b> · ${esc(g.date)} · ${esc(g.ref || '—')}<br><small style="color:var(--text3)">${g.R ? '🔪 ' + g.R.nbTetes + ' ' : ''}${g.V ? '🐓 ' + g.V.nbTetes : ''}</small></span>
+      <input type="checkbox" class="fgChk" value="${window._factGroupee.groupes.indexOf(g)}" ${g.factNum ? '' : 'checked'} onchange="majTotalFactGroupee()">
+      <span style="flex:1"><b>${esc(g.lotNom)}</b> · ${esc(g.date)} · ${esc(g.ref || '—')}<br><small style="color:var(--text3)">${g.R ? '🔪 ' + g.R.nbTetes + ' ' : ''}${g.V ? '🐓 ' + g.V.nbTetes : ''}</small>${g.factNum ? `<br><small style="color:var(--amber-d,#b45309);font-weight:700">Déjà facturée : ${esc(g.factNum)}</small>` : ''}</span>
       <b>${F(g.T.ttc)} F</b></label>`).join('') : '<div style="color:var(--text3)">Aucune sortie pour ce client.</div>');
   majTotalFactGroupee();
 };
@@ -16620,10 +16645,14 @@ window.factGroupeAction = async function(kind) {
   if (!gs.length) { toast('Sélectionnez au moins une sortie', 'err'); return; }
   const { clients, cfg } = window._factGroupee;
   const c = clients.find(x => x.id === gs[0].clientId) || {};
-  if (kind === 'print') { ouvrirFacture(factureSortieHtml(gs, c, cfg)); return; }
+  const deja = gs.filter(g => g.factNum && !gs.every(x => x.factNum === g.factNum));
+  if (deja.length && !confirm('Certaines sorties figurent déjà sur une autre facture groupée (' + [...new Set(deja.map(g => g.factNum))].join(', ') + '). Créer une nouvelle facture quand même ?')) return;
+  const num = await numeroFactureGroupee(gs);
+  if (kind === 'print') { if (ouvrirFacture(factureSortieHtml(gs, c, cfg, num))) { renderFactGroupeeApres(); } return; }
   let tel = c.tel;
   if (!tel) { tel = prompt('Numéro WhatsApp du client (+225…) :'); if (!tel) return; }
-  envoyerWhatsApp(texteSortieWhatsApp(gs, c, cfg), tel);
+  envoyerWhatsApp(texteSortieWhatsApp(gs, c, cfg, num), tel);
+  renderFactGroupeeApres();
 };
 
 async function fillPanneEquipSelect(selectedId) {
