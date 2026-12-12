@@ -11051,21 +11051,19 @@ window.changeSaleStatut=async function(id,newStatut){
     const sales=await getAll(S.SALES);const s=sales.find(x=>x.id===id);
     if(!s) return;
     const labels={confirmed:'Confirmée',delivered:'Livrée ✓',paid:'Payée — encaissement enregistré ✓'};
-    await updRec(S.SALES,id,{...s,statut:newStatut,ts:Date.now()});
+    const tvC = (newStatut==='paid' && !s.numFacture) ? tvaVente(s, await getExploitationSettings()) : null;
+    await updRec(S.SALES,id,{...s,statut:newStatut,...(tvC?{tauxTva:tvC.tauxTva,montantTva:tvC.montantTva,totalTTC:tvC.totalTTC}:{}),ts:Date.now()});
     // ── Paiement comptant direct (jamais passé par "Facturer") : comptabiliser la vente
     // ET l'encaissement en une fois, sinon le chiffre d'affaires resterait invisible en compta. ──
     if(newStatut==='paid' && !s.numFacture){
       try{
         const clients=await getAll(S.CLIENTS); const c=clients.find(x=>x.id===s.clientId);
         const today=new Date().toISOString().slice(0,10);
-        await syncTresoSource('VENTE-'+s.id,{type:'entree',date:today,categorie:'ventes',libelle:'Vente comptant '+(s.ref||'')+' — '+(c?.nom||''),montant:s.totalHT||0,ref:s.ref||'',flockId:s.flockId||null,ts:Date.now()});
+        await syncTresoSource('VENTE-'+s.id,{type:'entree',date:today,categorie:'ventes',libelle:'Vente comptant '+(s.ref||'')+' — '+(c?.nom||''),montant:tvC.totalTTC,ref:s.ref||'',flockId:s.flockId||null,ts:Date.now()});
         await annulerEcritures('VENTE-'+s.id);
         await passerEcriture({
           date:today, journal:'VE', libelle:'Vente comptant '+(s.ref||'')+' — '+(c?.nom||''),
-          lignes:[
-            {compte:'521', libelle:'Encaissement comptant', debit:Math.round(s.totalHT||0), credit:0, tiersId:s.clientId, tiersNom:c?.nom},
-            {compte:'701', libelle:'Ventes produits avicoles', debit:0, credit:Math.round(s.totalHT||0)}
-          ],
+          lignes: lignesVenteTva({compte:'521', libelle:'Encaissement comptant', tiersId:s.clientId, tiersNom:c?.nom}, s, tvC),
           refSource:'VENTE-'+s.id
         });
       }catch(e){ console.warn('Comptabilisation vente comptant échouée :', e.message); }
@@ -16681,8 +16679,23 @@ function getMontantPaye(sale) {
   if (!sale.paiements || !sale.paiements.length) return 0;
   return sale.paiements.reduce(function(a,p){return a+(p.montant||0);}, 0);
 }
+// TVA figée sur la vente à l'émission (factures neuves) ; les anciennes ventes restent en HT (comptabilisées ainsi).
+function tvaVente(sale, cfg) {
+  const app = cfg ? cfg.tvaApplicable !== false : false;
+  const taux = cfg ? (cfg.tauxTva ?? 18) : 0;
+  const montantTva = app ? Math.round((sale.totalHT||0) * taux / 100) : 0;
+  return { tauxTva: app ? taux : 0, montantTva, totalTTC: (sale.totalHT||0) + montantTva };
+}
+function totalDuVente(sale) { return sale.totalTTC != null ? sale.totalTTC : (sale.totalHT||0); }
+// Écriture de vente : D 411/trésorerie = TTC ; C 701 = HT ; C 4431 = TVA facturée
+function lignesVenteTva(debit, sale, tv) {
+  const ht = Math.round(sale.totalHT||0), tva = Math.round(tv.montantTva||0);
+  const l = [Object.assign({}, debit, { debit: ht + tva, credit: 0 }), { compte:'701', libelle:'Ventes produits avicoles', debit:0, credit:ht }];
+  if (tva > 0) l.push({ compte:'4431', libelle:'TVA facturée '+(tv.tauxTva||'')+'%', debit:0, credit:tva });
+  return l;
+}
 function getResteAPayer(sale) {
-  return Math.max(0, (sale.totalHT||0) - getMontantPaye(sale));
+  return Math.max(0, totalDuVente(sale) - getMontantPaye(sale));
 }
 function joursRetard(dateEcheance) {
   if (!dateEcheance) return 0;
@@ -16806,9 +16819,11 @@ window.facturerVente = async function(id) {
   var numFacture = s.numFacture || await genNumFacture();
   var today      = new Date().toISOString().slice(0,10);
   var dateEch    = calcEcheance(today, s.paie);
+  const tvF = tvaVente(s, await getExploitationSettings());
   await updRec(S.SALES, id, Object.assign({},s,{
     statut:'invoiced', numBL:numBL, numFacture:numFacture,
     dateFacture:today, dateEcheance:dateEch,
+    tauxTva:tvF.tauxTva, montantTva:tvF.montantTva, totalTTC:tvF.totalTTC,
     paiements: s.paiements || [], ts:Date.now()
   }));
   // ── Comptabilisation automatique (SYSCOHADA) : 411 Client (débit) / 701 Ventes (crédit) ──
@@ -16818,10 +16833,7 @@ window.facturerVente = async function(id) {
     await annulerEcritures('VENTE-'+s.id);
     await passerEcriture({
       date:today, journal:'VE', libelle:'Facture '+numFacture+' — '+(c?.nom||''),
-      lignes:[
-        {compte:'411', libelle:c?.nom||'Client', debit:Math.round(s.totalHT||0), credit:0, tiersId:s.clientId, tiersNom:c?.nom},
-        {compte:'701', libelle:'Ventes produits avicoles', debit:0, credit:Math.round(s.totalHT||0)}
-      ],
+      lignes: lignesVenteTva({compte:'411', libelle:c?.nom||'Client', tiersId:s.clientId, tiersNom:c?.nom}, s, tvF),
       refSource:'VENTE-'+s.id
     });
   }catch(e){ console.warn('Comptabilisation facture échouée :', e.message); }
@@ -16850,7 +16862,7 @@ window.openEncaisserModal = async function(id) {
   var infoHtml = '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">'
     + '<div><div style="font-size:10px;color:#666;font-weight:700;text-transform:uppercase">Facture</div><div style="font-weight:700">' + esc(s.numFacture||s.ref||'--') + '</div></div>'
     + '<div><div style="font-size:10px;color:#666;font-weight:700;text-transform:uppercase">Client</div><div style="font-weight:700">' + esc(c.nom||'--') + '</div></div>'
-    + '<div><div style="font-size:10px;color:#666;font-weight:700;text-transform:uppercase">Total</div><div style="font-weight:700;color:#1a5c2a">' + ((s.totalHT||0).toLocaleString('fr-FR')) + ' F</div></div>'
+    + '<div><div style="font-size:10px;color:#666;font-weight:700;text-transform:uppercase">Total</div><div style="font-weight:700;color:#1a5c2a">' + (totalDuVente(s).toLocaleString('fr-FR')) + ' F</div></div>'
     + '<div><div style="font-size:10px;color:#666;font-weight:700;text-transform:uppercase">Paye</div><div style="font-weight:700;color:#2563eb">' + paye.toLocaleString('fr-FR') + ' F</div></div>'
     + '</div>'
     + '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding-top:10px;border-top:1px solid #86efac">'
@@ -16891,7 +16903,7 @@ window.saveEncaissement = async function() {
   var paiements = (s.paiements || []).slice();
   paiements.push({date:date, montant:montant, mode:mode, ref:ref, ts:Date.now()});
   var totalPaye = paiements.reduce(function(a,p){return a+p.montant;}, 0);
-  var newStatut = totalPaye >= (s.totalHT||0) ? 'paid' : 'invoiced';
+  var newStatut = totalPaye >= totalDuVente(s) ? 'paid' : 'invoiced';
   await updRec(S.SALES, saleId, Object.assign({},s,{paiements:paiements, statut:newStatut, ts:Date.now()}));
   var clients = await getAll(S.CLIENTS);
   var client  = clients.find(function(x){return x.id===s.clientId;}) || {};
@@ -16911,7 +16923,7 @@ window.saveEncaissement = async function() {
       refSource:'REGLCLIENT-'+saleId+'-'+Date.now()
     });
   }catch(e){ console.warn('Comptabilisation encaissement échouée :', e.message); }
-  toast(newStatut==='paid' ? 'Facture soldee -- enregistre en tresorerie' : 'Paiement partiel : ' + Math.round(totalPaye/(s.totalHT||1)*100) + '% recu');
+  toast(newStatut==='paid' ? 'Facture soldee -- enregistre en tresorerie' : 'Paiement partiel : ' + Math.round(totalPaye/(totalDuVente(s)||1)*100) + '% recu');
   closeOverlay('mEncaiss');
   await renderCommandes(document.getElementById('contentArea'));
 };
@@ -17316,14 +17328,14 @@ function factureLigneAff(l){
   return {qte:l.qte||0, unite:l.unite||'u', pu:l.prixUnit||0, memo:''};
 }
 function buildAndPrintFacture(s, c, cfg){
-  const tvaApp   = cfg.tvaApplicable !== false;
-  const tauxTva  = cfg.tauxTva ?? 18;
+  const tvaApp   = s.montantTva != null ? s.montantTva > 0 : cfg.tvaApplicable !== false;
+  const tauxTva  = s.tauxTva != null ? s.tauxTva : (cfg.tauxTva ?? 18);
   var sousTotal  = s.lignes && s.lignes.length
     ? s.lignes.reduce((a,l)=>a+(l.totalLigne||Math.round((l.qte||0)*(l.prixUnit||0))),0) : (s.totalHT||0);
   var remisePct  = s.remise||0;
   var remiseMt   = Math.round(sousTotal * remisePct/100);
   var totalHT    = s.totalHT || sousTotal - remiseMt;
-  var tva        = tvaApp ? Math.round(totalHT * tauxTva/100) : 0;
+  var tva        = s.montantTva != null ? s.montantTva : (tvaApp ? Math.round(totalHT * tauxTva/100) : 0);
   var totalTTC   = totalHT + tva;
   var paye       = getMontantPaye(s);
   var reste      = getResteAPayer(s);
@@ -17997,7 +18009,7 @@ async function getBalanceAgeeLignes(type){
       const c=clients.find(x=>x.id===s.clientId)||{};
       const reste=getResteAPayer(s);const j=s.dateEcheance?joursRetard(s.dateEcheance):0;
       return{saleId:s.id,ref:s.numFacture||s.ref||'—',tiersNom:c.nom||'—',tiersVille:c.ville||'',date:s.dateFacture||s.date||'—',
-        total:s.totalHT||0,paye:getMontantPaye(s),reste,joursAge:j,aCls:agingClass(j),tel:c.tel||'',email:c.email||''};
+        total:totalDuVente(s),paye:getMontantPaye(s),reste,joursAge:j,aCls:agingClass(j),tel:c.tel||'',email:c.email||''};
     }).filter(l=>l.reste>0);
   }
   const[bcs,fourns]=await Promise.all([getAll(S.BCS),getAll(S.FOURNISSEURS)]);
