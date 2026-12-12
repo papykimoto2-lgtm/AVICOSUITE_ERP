@@ -15916,7 +15916,9 @@ async function renderLotReforme(lot, kpi, el) {
       <td style="font-size:11px;color:var(--text3)">${esc(s.ref||'—')}</td>
       <td style="font-size:11px;color:var(--text3);max-width:120px">${esc(s.observations||'—')}</td>
       <td>
-        <button class="btn-del" onclick="delSortie(${s.id},'${s._src}')"><i class="fas fa-trash"></i></button>
+        <button class="btn btn-xs btn-gh" onclick="editSortie(${s.id},'${s._src}')" title="Modifier"><i class="fas fa-pen"></i></button>
+        <button class="btn btn-xs btn-gh" onclick="imprimerSortie(${s.id},'${s._src}')" title="Imprimer"><i class="fas fa-print"></i></button>
+        <button class="btn-del" onclick="delSortie(${s.id},'${s._src}')" title="Supprimer"><i class="fas fa-trash"></i></button>
       </td>
     </tr>`;
   }).join('');
@@ -16040,6 +16042,7 @@ window.openReformeModal = async function(flockId, flockType) {
   const [clients, deps] = await Promise.all([getAll(S.CLIENTS), getAll(S.DEPOTS)]);
   const lot = window._lot;
   document.getElementById('reformeId').value = '';
+  window._editSortie = null;
   document.getElementById('reformeFlockId').value = flockId;
   document.getElementById('reformeFlockType').value = flockType;
   document.getElementById('mReformeTitle').textContent = flockType === 'layer'
@@ -16152,7 +16155,7 @@ window.calcReforme = function() {
   else if (mode === 'vivant') recette = recViv;
   else recette = recAbat + recViv;
 
-  const avant = kpi?.vivants || 0;
+  const avant = (kpi?.vivants || 0) + (window._editSortie?.nb || 0);
   const restants = Math.max(0, avant - nbTetes);
 
   const set = (id, val) => { const el = document.getElementById(id); if(el) el.textContent = val; };
@@ -16178,8 +16181,9 @@ window.saveReforme = async function() {
   if (mode === 'mixte' && (nbTetesAbatIn < 1 || nbTetesVivantIn < 1)) { toast('Renseignez le nombre de têtes abattues ET vendues vivantes', 'err'); return; }
 
   const kpi = window._kpi;
-  if (nbTetes > (kpi?.vivants || 0)) {
-    toast(`Impossible : ${nbTetes} têtes saisies, effectif restant ${kpi?.vivants || 0}`, 'err'); return;
+  const dispoSortie = (kpi?.vivants || 0) + (window._editSortie?.nb || 0);
+  if (nbTetes > dispoSortie) {
+    toast(`Impossible : ${nbTetes} têtes saisies, effectif restant ${dispoSortie}`, 'err'); return;
   }
 
   const ref = document.getElementById('reformeRef').value.trim();
@@ -16218,6 +16222,9 @@ window.saveReforme = async function() {
 
   if ((mode === 'vivant' || mode === 'mixte') && venteViv === 'unite' && prixUniteViv <= 0) { toast('Prix par bête requis (vente vivante)', 'err'); return; }
   if ((mode === 'abattage' || mode === 'mixte') && venteAbat === 'unite' && prixUnite <= 0) { toast('Prix par bête requis', 'err'); return; }
+
+  // Modification : on retire l'ancienne sortie (et ses mouvements/trésorerie) une fois les validations passées
+  if (window._editSortie) { await purgeSortie(window._editSortie); window._editSortie = null; }
 
   if (mode === 'vivant' || mode === 'mixte') {
     // Enregistrer vente vivante
@@ -16289,27 +16296,127 @@ window.saveReforme = async function() {
   await render();
 };
 
-window.delSortie = async function(id, src) {
-  if (!confirm('Supprimer cette sortie ? Les mouvements de stock et de trésorerie associés seront également annulés.')) return;
-  const store = src === 'vivant' ? S.VENTE_VIVANT : S.REFORME;
-  const rec = (await getAll(store)).find(r => r.id === id);
-  // Nettoyage des enregistrements dérivés créés par saveReforme() (jusqu'ici jamais annulés
-  // à la suppression : stock viande et trésorerie restaient orphelins après une correction).
-  if (rec && rec.ref) {
-    const mvtsADel = (await getAll(S.MVTS)).filter(m => m.ref === rec.ref && m.date === rec.date);
-    for (const m of mvtsADel) await delRec(S.MVTS, m.id);
-    const tresorADel = (await getAll(S.TRESORERIE)).filter(t => t.ref === rec.ref && t.date === rec.date);
-    for (const t of tresorADel) await delRec(S.TRESORERIE, t.id);
-    if (src !== 'vivant') {
-      // SLAUGHTER n'a pas de champ ref — rapprochement par lot/date/poids carcasse.
-      const slADel = (await getByIdx(S.SLAUGHTER, 'flockId', rec.flockId))
-        .filter(s => s.date === rec.date && s.meatKg === rec.poidsCarcasse);
-      for (const s of slADel) await delRec(S.SLAUGHTER, s.id);
-    }
+// Supprime une sortie complète (même lot + réf + date : abattage ET vente vivante d'une sortie mixte)
+// avec ses enregistrements dérivés (stock viande, trésorerie, abattage de compatibilité).
+async function purgeSortie(o) {
+  const { flockId, ref, date, id, src } = o;
+  const [refs, vivs] = await Promise.all([getAll(S.REFORME), getAll(S.VENTE_VIVANT)]);
+  const memeSortie = r => r.flockId === flockId && r.date === date && (ref ? r.ref === ref : false);
+  const reformes = refs.filter(r => memeSortie(r) || (src !== 'vivant' && r.id === id));
+  const vivantes = vivs.filter(v => memeSortie(v) || (src === 'vivant' && v.id === id));
+  if (ref) {
+    for (const m of (await getAll(S.MVTS)).filter(m => m.ref === ref && m.date === date)) await delRec(S.MVTS, m.id);
+    for (const t of (await getAll(S.TRESORERIE)).filter(t => t.ref === ref && t.date === date)) await delRec(S.TRESORERIE, t.id);
   }
-  await delRec(store, id);
+  for (const r of reformes) {
+    // SLAUGHTER n'a pas de champ ref — rapprochement par lot/date/poids carcasse.
+    for (const sl of (await getByIdx(S.SLAUGHTER, 'flockId', r.flockId)).filter(x => x.date === r.date && x.meatKg === r.poidsCarcasse && x.viaReforme)) await delRec(S.SLAUGHTER, sl.id);
+    await delRec(S.REFORME, r.id);
+  }
+  for (const v of vivantes) await delRec(S.VENTE_VIVANT, v.id);
+}
+async function trouverSortie(id, src) {
+  const rec = (await getAll(src === 'vivant' ? S.VENTE_VIVANT : S.REFORME)).find(r => r.id === id);
+  if (!rec) return null;
+  const [refs, vivs] = await Promise.all([getAll(S.REFORME), getAll(S.VENTE_VIVANT)]);
+  const meme = r => r.flockId === rec.flockId && r.date === rec.date && rec.ref && r.ref === rec.ref;
+  return {
+    rec, src,
+    reforme: src === 'vivant' ? refs.find(meme) : rec,
+    vivant: src === 'vivant' ? rec : vivs.find(meme)
+  };
+}
+
+window.delSortie = async function(id, src) {
+  const g = await trouverSortie(id, src);
+  if (!g) { toast('Sortie introuvable', 'err'); return; }
+  const mixte = g.reforme && g.vivant;
+  if (!confirm('Supprimer cette sortie' + (mixte ? ' (abattage + vente vivante : sortie mixte)' : '') + ' ? Les mouvements de stock et de trésorerie associés seront également annulés.')) return;
+  await purgeSortie({ flockId: g.rec.flockId, ref: g.rec.ref, date: g.rec.date, id, src });
   toast('Sortie supprimée — stock et trésorerie ajustés');
   await refreshLot();
+};
+
+// Modification : réouvre le formulaire pré-rempli ; l'ancienne sortie n'est retirée qu'à l'enregistrement.
+window.editSortie = async function(id, src) {
+  const g = await trouverSortie(id, src);
+  if (!g) { toast('Sortie introuvable', 'err'); return; }
+  const lot = window._lot;
+  await openReformeModal(g.rec.flockId, lot?.type || 'broiler');
+  const R = g.reforme, V = g.vivant;
+  const nbOld = (R?.nbTetes || 0) + (V?.nbTetes || 0);
+  window._editSortie = { flockId: g.rec.flockId, ref: g.rec.ref, date: g.rec.date, id, src, nb: nbOld };
+  const set = (i, v) => { const e = document.getElementById(i); if (e) e.value = (v == null ? '' : v); };
+  const mode = R && V ? 'mixte' : (V ? 'vivant' : (R?.mode === 'mixte' ? 'abattage' : (R?.mode || 'abattage')));
+  document.getElementById('mReformeTitle').textContent = '✏️ Modifier la sortie — ' + esc(lot?.nom || '');
+  set('reformeId', g.rec.id);
+  set('reformeDate', g.rec.date); set('reformeRef', g.rec.ref);
+  set('reformeClientId', g.rec.clientId || ''); set('reformeObs', g.rec.observations || '');
+  if (R) {
+    set('reformePoidsVif', R.poidsVif); set('reformeRendCarcasse', R.rendCarcasse);
+    set('reformePertesSanit', R.pertesSanit);
+    segVente('reformeVenteAbat', R.venteAbat === 'unite' ? 'unite' : 'kg');
+    if (R.venteAbat === 'unite') set('reformePrixUnite', R.prixUnite); else set('reformePrixCarcasse', R.prixCarcasse);
+    if (mode === 'mixte') set('reformeNbTetesAbat', R.nbTetes);
+    // dépôt viande : retrouvé via le mouvement de stock d'origine
+    const mv = (await getAll(S.MVTS)).find(m => m.ref === R.ref && m.date === R.date && m.depotDestId);
+    if (mv) set('reformeDepotViande', mv.depotDestId);
+  }
+  if (V) {
+    set('reformePoidsVivant', V.poidsVivant);
+    segVente('reformeVenteViv', V.venteViv === 'unite' ? 'unite' : 'kg');
+    if (V.venteViv === 'unite') set('reformePrixUniteViv', V.prixUnite); else set('reformePrixVivant', V.prixVivant);
+    if (V.paieMode) set('reformePaieMode', V.paieMode);
+    if (mode === 'mixte') set('reformeNbTetesVivant', V.nbTetes);
+  }
+  if (mode !== 'mixte') set('reformeNbTetes', nbOld);
+  setReformeMode(mode);
+};
+
+// Impression : bon de sortie (abattage et/ou vente vivante) du lot
+window.imprimerSortie = async function(id, src) {
+  const g = await trouverSortie(id, src);
+  if (!g) { toast('Sortie introuvable', 'err'); return; }
+  const [clients, cfg] = await Promise.all([getAll(S.CLIENTS), getExploitationSettings()]);
+  const lot = window._lot || {};
+  const c = clients.find(x => x.id === g.rec.clientId) || {};
+  const R = g.reforme, V = g.vivant, F = n => Math.round(n || 0).toLocaleString('fr-FR');
+  const lignes = [];
+  if (R) {
+    const u = R.venteAbat === 'unite';
+    lignes.push(`<tr><td>🔪 Abattage</td><td style="text-align:right">${R.nbTetes || 0}</td><td style="text-align:right">${R.poidsVif ? R.poidsVif + ' kg vif → ' + (+(R.poidsCarcasse || 0).toFixed(1)) + ' kg carc.' : '—'}</td><td style="text-align:right">${u ? F(R.prixUnite) + ' F/bête' : (R.prixCarcasse ? F(R.prixCarcasse) + ' F/kg carc.' : '—')}</td><td style="text-align:right;font-weight:700">${F(R.recetteTotale)}</td></tr>`);
+  }
+  if (V) {
+    const u = V.venteViv === 'unite';
+    lignes.push(`<tr><td>🐓 Vente vivante</td><td style="text-align:right">${V.nbTetes || 0}</td><td style="text-align:right">${V.poidsVivant ? V.poidsVivant + ' kg vif' : '—'}</td><td style="text-align:right">${u ? F(V.prixUnite) + ' F/bête' : (V.prixVivant ? F(V.prixVivant) + ' F/kg vif' : '—')}</td><td style="text-align:right;font-weight:700">${F(V.recetteTotale)}</td></tr>`);
+  }
+  const nb = (R?.nbTetes || 0) + (V?.nbTetes || 0), total = (R?.recetteTotale || 0) + (V?.recetteTotale || 0);
+  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(g.rec.ref || 'Sortie')}</title><style>
+    body{font-family:Arial,sans-serif;font-size:12px;color:#222;margin:0;padding:20px}
+    .doc{max-width:700px;margin:0 auto}
+    .hdr{display:flex;justify-content:space-between;border-bottom:2px solid #2d6a4f;padding-bottom:10px;margin-bottom:14px}
+    .doc-type{font-size:18px;font-weight:800;color:#2d6a4f}
+    table{width:100%;border-collapse:collapse;margin:10px 0}
+    td,th{padding:6px 10px;border:1px solid #e5e7eb;font-size:12px;text-align:left}
+    th{background:#f3f4f6}tfoot td{font-weight:800;background:#f9fafb}
+    .preview-bar{position:sticky;top:0;background:#1a5c2a;color:#fff;padding:10px 16px;display:flex;justify-content:space-between;align-items:center;font-size:12px}
+    .preview-bar button{background:#fff;color:#1a5c2a;border:none;border-radius:6px;padding:8px 16px;font-weight:700;cursor:pointer}
+    @media print{.preview-bar{display:none}@page{margin:12mm;size:A4}}
+  </style></head><body>
+  <div class="preview-bar"><span>📄 Aperçu avant impression</span><button onclick="window.print()">🖨️ Imprimer</button></div>
+  <div class="doc">
+    <div class="hdr">${buildEmetteurHeader(cfg)}<div style="text-align:right"><div class="doc-type">BON DE SORTIE</div><div style="font-size:11px;color:#888">${esc(g.rec.ref || '')}</div></div></div>
+    <table><tr><th>Lot</th><td>${esc(lot.nom || '')}</td><th>Date</th><td>${esc(g.rec.date || '—')}</td></tr>
+    <tr><th>Client</th><td>${esc(c.nom || '—')}</td><th>Téléphone</th><td>${esc(c.tel || '—')}</td></tr></table>
+    <table><thead><tr><th>Type</th><th style="text-align:right">Têtes</th><th style="text-align:right">Poids</th><th style="text-align:right">Prix</th><th style="text-align:right">Montant (F)</th></tr></thead>
+    <tbody>${lignes.join('')}</tbody>
+    <tfoot><tr><td>TOTAL</td><td style="text-align:right">${nb}</td><td></td><td></td><td style="text-align:right">${F(total)} FCFA</td></tr></tfoot></table>
+    ${(R?.pertesSanit ? `<p style="font-size:11px;color:#555">Pertes sanitaires : ${R.pertesSanit} kg</p>` : '')}
+    ${g.rec.observations ? `<p style="font-size:11px;color:#555"><strong>Observations :</strong> ${esc(g.rec.observations)}</p>` : ''}
+  </div></body></html>`;
+  const w = window.open('', '_blank', 'width=800,height=750');
+  if (!w) { toast('Autoriser les pop-ups', 'err'); return; }
+  w.document.write(html); w.document.close();
 };
 
 async function fillPanneEquipSelect(selectedId) {
