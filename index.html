@@ -16468,6 +16468,7 @@ window.imprimerSortie = async function(id, src) {
   }
   const nb = (R?.nbTetes || 0) + (V?.nbTetes || 0), total = (R?.recetteTotale || 0) + (V?.recetteTotale || 0);
   const T = factureSortieTotaux(R, V);
+  if (!cfg.logoBase64) toast('Logo absent : à importer dans Paramètres → Exploitation', 'warn');
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(g.rec.ref || 'Sortie')}</title><style>
     body{font-family:Arial,sans-serif;font-size:12px;color:#222;margin:0;padding:20px}
     .doc{max-width:700px;margin:0 auto}
@@ -16482,7 +16483,7 @@ window.imprimerSortie = async function(id, src) {
   </style></head><body>
   <div class="preview-bar"><span>📄 Aperçu avant impression</span><button onclick="window.print()">🖨️ Imprimer</button></div>
   <div class="doc">
-    <div class="hdr">${buildEmetteurHeader(cfg)}<div style="text-align:right"><div class="doc-type">FACTURE DE SORTIE</div><div style="font-size:11px;color:#888">${esc(g.rec.ref || '')}</div></div></div>
+    <div class="hdr">${buildEmetteurHeader(cfg, true)}<div style="text-align:right"><div class="doc-type">FACTURE DE SORTIE</div><div style="font-size:11px;color:#888">${esc(g.rec.ref || '')}</div></div></div>
     <table><tr><th>Lot</th><td>${esc(lot.nom || '')}</td><th>Date</th><td>${esc(g.rec.date || '—')}</td></tr>
     <tr><th>Client</th><td>${esc(c.nom || '—')}</td><th>Téléphone</th><td>${esc(c.tel || '—')}</td></tr>
     ${V?.paieMode ? `<tr><th>Paiement</th><td colspan="3">${esc(PAIE_MODE_LABEL[V.paieMode] || V.paieMode)}</td></tr>` : ''}</table>
@@ -16879,9 +16880,9 @@ window.saveEncaissement = async function() {
 };
 
 // ── Helper : construire l'en-tête émetteur pour les documents imprimés ──
-function buildEmetteurHeader(cfg){
+function buildEmetteurHeader(cfg, big){
   const logo = cfg.logoBase64
-    ? `<img src="${cfg.logoBase64}" style="max-width:160px;max-height:70px;object-fit:contain;display:block;margin-bottom:4px">`
+    ? `<img src="${cfg.logoBase64}" style="max-width:${big?220:160}px;max-height:${big?100:70}px;object-fit:contain;display:block;margin-bottom:4px">`
     : `<div style="font-size:20px;font-weight:800;color:#1a5c2a;letter-spacing:-.5px">${cfg.nomExploitation||'AviNest Pro'}</div>`;
   const nom = cfg.logoBase64 && cfg.nomExploitation
     ? `<div style="font-size:14px;font-weight:700;color:#1a5c2a;margin-bottom:2px">${cfg.nomExploitation}</div>` : '';
