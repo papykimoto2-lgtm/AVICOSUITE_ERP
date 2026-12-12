@@ -10341,6 +10341,21 @@ function renderSaleStockHint(p){
   return `${calTxt}<span style="color:${alerte?'var(--red)':'inherit'}">Stock dispo : ${stock} ${esc(p.unite||'')}</span>`;
 }
 
+// Vente à la pièce (par bête) : proposée pour les produits vendus au kg.
+// Qté = poids total (kg, sert au stock) ; total ligne = nb pièces × prix/pièce ;
+// PU HT = prix/kg équivalent (calculé) — le reste de l'ERP (stock, factures) reste inchangé.
+function saleLineTotal(l){ return l.piece ? (l.nbPieces||0)*(l.prixPiece||0) : (l.qte||0)*(l.prixUnit||0); }
+function salePieceHtml(idx, l, unite){
+  var show = String(unite||'').toLowerCase()==='kg' || (l && l.piece);
+  var INP = 'border:1.5px solid var(--border);border-radius:6px;padding:4px;font-size:11px;width:100%';
+  return '<div id="salePcBox'+idx+'" style="'+(show?'':'display:none;')+'margin-top:4px">'
+    + '<label style="font-size:10px;cursor:pointer;color:var(--text2)"><input type="checkbox" '+(l&&l.piece?'checked ':'')+'onchange="saleLineUpd('+idx+',\'pc\',this)"> Vendu à la pièce (par bête)</label>'
+    + '<div id="salePcIn'+idx+'" style="display:'+(l&&l.piece?'flex':'none')+';gap:4px;margin-top:3px">'
+    + '<input id="saleNb'+idx+'" type="number" min="0" placeholder="Nb pièces" style="'+INP+'" oninput="saleLineUpd('+idx+',\'nb\',this)" value="'+((l&&l.nbPieces)||'')+'">'
+    + '<input id="salePP'+idx+'" type="number" min="0" placeholder="Prix/pièce F" style="'+INP+'" oninput="saleLineUpd('+idx+',\'pp\',this)" value="'+((l&&l.prixPiece)||'')+'">'
+    + '</div></div>';
+}
+
 // Remplit les conditions de paiement selon le profil client
 window.salePaieFromClient = async function(sel) {
   var clients = await getAll(S.CLIENTS);
@@ -10356,7 +10371,7 @@ window.addSaleLine = async function() {
   saleStockTot = await getStockTotal();
   var idx = saleLines.length;
   var fp = prods[0] || {};
-  saleLines.push({ produitId: fp.id||null, qte: 0, prixUnit: fp.prix||0, remisePct: 0 });
+  saleLines.push({ produitId: fp.id||null, qte: 0, prixUnit: fp.prix||0, remisePct: 0, piece: false, nbPieces: 0, prixPiece: 0 });
 
   var div = document.createElement('div');
   div.id = 'saleL' + idx;
@@ -10368,10 +10383,10 @@ window.addSaleLine = async function() {
   }).join('');
 
   var INP = 'border:1.5px solid var(--border);border-radius:6px;padding:6px;font-size:12px;width:100%';
-  div.innerHTML = '<div><select style="'+INP+'" onchange="saleLineUpd('+idx+',\'p\',this)">'+opts+'</select><div id="saleStockHint'+idx+'" style="font-size:10px;color:var(--text3);margin-top:3px">'+renderSaleStockHint(fp)+'</div></div>'
+  div.innerHTML = '<div><select style="'+INP+'" onchange="saleLineUpd('+idx+',\'p\',this)">'+opts+'</select><div id="saleStockHint'+idx+'" style="font-size:10px;color:var(--text3);margin-top:3px">'+renderSaleStockHint(fp)+'</div>'+salePieceHtml(idx,null,fp.unite)+'</div>'
     + '<span id="saleU'+idx+'" style="font-size:11px;color:var(--text3);text-align:center">'+esc(fp.unite||'u')+'</span>'
-    + '<input type="number" placeholder="Qte" min="0" style="'+INP+'" oninput="saleLineUpd('+idx+',\'q\',this)" value="">'
-    + '<input type="number" placeholder="PU HT" min="0" style="'+INP+'" oninput="saleLineUpd('+idx+',\'px\',this)" value="'+(fp.prix||0)+'">'
+    + '<input id="saleQ'+idx+'" type="number" placeholder="Qte" min="0" style="'+INP+'" oninput="saleLineUpd('+idx+',\'q\',this)" value="">'
+    + '<input id="saleP'+idx+'" type="number" placeholder="PU HT" min="0" style="'+INP+'" oninput="saleLineUpd('+idx+',\'px\',this)" value="'+(fp.prix||0)+'">'
     + '<div id="saleLT'+idx+'" style="font-weight:700;font-size:12px;color:var(--g2);text-align:right">0 F</div>'
     + '<button onclick="rmSaleLine('+idx+')" style="background:var(--red-bg);color:var(--red);border:none;border-radius:6px;padding:5px 8px;cursor:pointer;flex-shrink:0"><i class="fas fa-times"></i></button>';
 
@@ -10379,30 +10394,50 @@ window.addSaleLine = async function() {
 };
 
 window.saleLineUpd = function(i, f, el) {
+  var L = saleLines[i];
   if (f === 'p') {
     var opt = el.options[el.selectedIndex];
-    saleLines[i].produitId = parseInt(el.value);
-    saleLines[i].prixUnit  = parseFloat(opt.dataset.px) || 0;
-    var pu = document.getElementById('saleL'+i);
-    if (pu) {
-      var inputs = pu.querySelectorAll('input');
-      if (inputs[1]) inputs[1].value = saleLines[i].prixUnit;
-    }
+    L.produitId = parseInt(el.value);
+    L.prixUnit  = parseFloat(opt.dataset.px) || 0;
+    L.piece = false; L.nbPieces = 0; L.prixPiece = 0;
+    var pIn = document.getElementById('saleP'+i);
+    if (pIn) { pIn.value = L.prixUnit; pIn.readOnly = false; pIn.style.background = ''; }
     var uspan = document.getElementById('saleU'+i);
     if (uspan) uspan.textContent = opt.dataset.u || 'u';
+    var box = document.getElementById('salePcBox'+i);
+    if (box) {
+      box.style.display = String(opt.dataset.u||'').toLowerCase()==='kg' ? '' : 'none';
+      var cb = box.querySelector('input[type=checkbox]'); if (cb) cb.checked = false;
+      var pin = document.getElementById('salePcIn'+i); if (pin) pin.style.display = 'none';
+      ['saleNb','salePP'].forEach(function(k){ var e=document.getElementById(k+i); if(e) e.value=''; });
+    }
     getAll(S.PRODUITS).then(function(allProds){
-      var p = allProds.find(function(x){ return x.id===saleLines[i].produitId; });
+      var p = allProds.find(function(x){ return x.id===L.produitId; });
       var hint = document.getElementById('saleStockHint'+i);
       if (hint) hint.innerHTML = renderSaleStockHint(p);
     });
   } else if (f === 'q') {
-    saleLines[i].qte = parseFloat(el.value) || 0;
+    L.qte = parseFloat(el.value) || 0;
   } else if (f === 'px') {
-    saleLines[i].prixUnit = parseFloat(el.value) || 0;
+    L.prixUnit = parseFloat(el.value) || 0;
+  } else if (f === 'pc') {
+    L.piece = !!el.checked;
+    var pin2 = document.getElementById('salePcIn'+i); if (pin2) pin2.style.display = L.piece ? 'flex' : 'none';
+    var pIn2 = document.getElementById('saleP'+i);
+    if (pIn2) { pIn2.readOnly = L.piece; pIn2.style.background = L.piece ? '#f0fdf4' : ''; }
+  } else if (f === 'nb') {
+    L.nbPieces = parseFloat(el.value) || 0;
+  } else if (f === 'pp') {
+    L.prixPiece = parseFloat(el.value) || 0;
   }
-  var ligneTotal = saleLines[i].qte * saleLines[i].prixUnit;
+  // Vente à la pièce : PU HT = prix/kg équivalent (total ÷ poids), alimente stock/factures
+  if (L.piece) {
+    L.prixUnit = L.qte > 0 ? saleLineTotal(L) / L.qte : 0;
+    var pIn3 = document.getElementById('saleP'+i);
+    if (pIn3) pIn3.value = Math.round(L.prixUnit);
+  }
   var te = document.getElementById('saleLT'+i);
-  if (te) te.textContent = Math.round(ligneTotal).toLocaleString('fr-FR') + ' F';
+  if (te) te.textContent = Math.round(saleLineTotal(L)).toLocaleString('fr-FR') + ' F';
   calcSaleGrandTotal();
 };
 window.saleLineUpd = window.saleLineUpd;
@@ -10416,7 +10451,7 @@ window.rmSaleLine = function(i) {
 
 window.calcSaleGrandTotal = function() {
   var actives = saleLines.filter(function(l){ return !l.removed; });
-  var sousTotal = actives.reduce(function(a,l){ return a + (l.qte||0)*(l.prixUnit||0); }, 0);
+  var sousTotal = actives.reduce(function(a,l){ return a + saleLineTotal(l); }, 0);
   var remisePct = parseFloat(document.getElementById('saleRemise')?.value) || 0;
   var remiseMt  = Math.round(sousTotal * remisePct / 100);
   var totalHT   = sousTotal - remiseMt;
@@ -10445,7 +10480,8 @@ async function restoreSaleLines(lignes) {
   for (var i = 0; i < lignes.length; i++) {
     var l = lignes[i];
     var idx = saleLines.length;
-    saleLines.push({ produitId: l.produitId, qte: l.qte||0, prixUnit: l.prixUnit||0 });
+    saleLines.push({ produitId: l.produitId, qte: l.qte||0, prixUnit: l.prixUnit||0,
+      piece: l.modeVente==='piece', nbPieces: l.nbPieces||0, prixPiece: l.prixPiece||0 });
 
     var div = document.createElement('div');
     div.id = 'saleL' + idx;
@@ -10461,11 +10497,11 @@ async function restoreSaleLines(lignes) {
 
     var p = allProds.find(function(x){ return x.id===l.produitId; }) || {};
     var INP = 'border:1.5px solid var(--border);border-radius:6px;padding:6px;font-size:12px;width:100%';
-    var ligneTotal = (l.qte||0)*(l.prixUnit||0);
-    div.innerHTML = '<div><select style="'+INP+'" onchange="saleLineUpd('+idx+',\'p\',this)">'+opts+'</select><div id="saleStockHint'+idx+'" style="font-size:10px;color:var(--text3);margin-top:3px">'+renderSaleStockHint(p)+'</div></div>'
+    var ligneTotal = saleLineTotal(saleLines[idx]);
+    div.innerHTML = '<div><select style="'+INP+'" onchange="saleLineUpd('+idx+',\'p\',this)">'+opts+'</select><div id="saleStockHint'+idx+'" style="font-size:10px;color:var(--text3);margin-top:3px">'+renderSaleStockHint(p)+'</div>'+salePieceHtml(idx,l,p.unite)+'</div>'
       + '<span id="saleU'+idx+'" style="font-size:11px;color:var(--text3);text-align:center">'+esc(p.unite||'u')+'</span>'
-      + '<input type="number" placeholder="Qte" min="0" style="'+INP+'" oninput="saleLineUpd('+idx+',\'q\',this)" value="'+(l.qte||'')+'">'
-      + '<input type="number" placeholder="PU HT" min="0" style="'+INP+'" oninput="saleLineUpd('+idx+',\'px\',this)" value="'+(l.prixUnit||0)+'">'
+      + '<input id="saleQ'+idx+'" type="number" placeholder="Qte" min="0" style="'+INP+'" oninput="saleLineUpd('+idx+',\'q\',this)" value="'+(l.qte||'')+'">'
+      + '<input id="saleP'+idx+'" type="number" placeholder="PU HT" min="0" style="'+INP+'" oninput="saleLineUpd('+idx+',\'px\',this)" value="'+(l.prixUnit||0)+'">'
       + '<div id="saleLT'+idx+'" style="font-weight:700;font-size:12px;color:var(--g2);text-align:right">'+Math.round(ligneTotal).toLocaleString('fr-FR')+' F</div>'
       + '<button onclick="rmSaleLine('+idx+')" style="background:var(--red-bg);color:var(--red);border:none;border-radius:6px;padding:5px 8px;cursor:pointer;flex-shrink:0"><i class="fas fa-times"></i></button>';
     document.getElementById('saleLinesDiv').appendChild(div);
@@ -10555,15 +10591,20 @@ async function saveSale() {
   var lignes  = saleLines.filter(function(l){ return !l.removed && l.qte > 0; })
     .map(function(l){
       var p = prods.find(function(x){ return x.id===l.produitId; }) || {};
-      return {
+      var lg = {
         produitId:   l.produitId,
         designation: p.nom || '',
         qte:         l.qte,
         unite:       p.unite || 'u',
         prixUnit:    l.prixUnit,
-        totalLigne:  Math.round(l.qte * l.prixUnit)
+        totalLigne:  Math.round(saleLineTotal(l))
       };
+      if (l.piece) { lg.modeVente = 'piece'; lg.nbPieces = l.nbPieces; lg.prixPiece = l.prixPiece; }
+      return lg;
     });
+
+  var lPieceKo = saleLines.find(function(l){ return !l.removed && l.piece && (l.nbPieces<=0 || l.prixPiece<=0 || l.qte<=0); });
+  if (lPieceKo) { toast('Vente à la pièce : nb pièces, prix/pièce et poids (kg) requis', 'err'); return; }
 
   if (!lignes.length) { toast('Ajoutez au moins une ligne produit', 'err'); return; }
 
