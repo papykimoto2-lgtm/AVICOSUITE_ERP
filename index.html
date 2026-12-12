@@ -15511,6 +15511,11 @@ async function renderLotReforme(lot, kpi, el) {
   const totalRecetteSortie = reformes.reduce((a,r)=>a+(r.recetteTotale||0),0) + ventesVivantes.reduce((a,v)=>a+(v.recetteTotale||0),0);
   const totalKgViande = reformes.reduce((a,r)=>a+(r.poidsCarcasse||0),0);
   const totalKgVivant = ventesVivantes.reduce((a,v)=>a+(v.poidsVivant||0),0);
+  // Quantités (têtes) — pas seulement les poids : une vente à l'unité n'a pas forcément de poids saisi
+  const nbAbattues = reformes.reduce((a,r)=>a+(r.nbTetes||0),0);
+  const nbVivantes = ventesVivantes.reduce((a,v)=>a+(v.nbTetes||0),0);
+  const nbAbatUnite = reformes.filter(r=>r.venteAbat==='unite').reduce((a,r)=>a+(r.nbTetes||0),0);
+  const nbVivUnite = ventesVivantes.filter(v=>v.venteViv==='unite').reduce((a,v)=>a+(v.nbTetes||0),0);
   const restants = Math.max(0, kpi.vivants);
 
   // Alerte réforme si pondeuse en phase réforme
@@ -15548,11 +15553,16 @@ async function renderLotReforme(lot, kpi, el) {
     const poids = s._src === 'vivant'
       ? (s.poidsVivant ? s.poidsVivant + ' kg vif' : '—')
       : (s.poidsVif ? s.poidsVif + ' kg vif → ' + (s.poidsCarcasse||0) + ' kg carc.' : '—');
+    const unite = s._src === 'vivant' ? s.venteViv === 'unite' : s.venteAbat === 'unite';
+    const prixTxt = unite
+      ? (s.prixUnite||0).toLocaleString() + ' F/bête'
+      : (s._src === 'vivant' ? (s.prixVivant ? s.prixVivant.toLocaleString() + ' F/kg vif' : '—') : (s.prixCarcasse ? s.prixCarcasse.toLocaleString() + ' F/kg carc.' : '—'));
     return `<tr>
       <td style="color:var(--text3)">${s.date||'—'}</td>
       <td>${modeLabel}</td>
       <td style="font-weight:700">${s.nbTetes||0} têtes</td>
       <td style="font-size:11px;color:var(--text2)">${poids}</td>
+      <td style="font-size:11px;color:var(--text2)">${prixTxt}</td>
       <td style="font-weight:700;color:var(--g2)">${(s.recetteTotale||0).toLocaleString()} F</td>
       <td style="font-size:11px;color:var(--text3)">${esc(s.ref||'—')}</td>
       <td style="font-size:11px;color:var(--text3);max-width:120px">${esc(s.observations||'—')}</td>
@@ -15582,15 +15592,15 @@ async function renderLotReforme(lot, kpi, el) {
         <div class="kpi-val" style="font-size:14px">${Math.round(totalRecetteSortie/1000)}K F</div>
         <div class="kpi-sub">FCFA encaissés</div>
       </div>
-      ${totalKgViande > 0 ? `<div class="kpi kpi-a">
-        <div class="kpi-lbl">Viande produite</div>
-        <div class="kpi-val">${totalKgViande.toFixed(0)} kg</div>
-        <div class="kpi-sub">carcasse nette</div>
+      ${nbAbattues > 0 ? `<div class="kpi kpi-a">
+        <div class="kpi-lbl">Abattues</div>
+        <div class="kpi-val">${nbAbattues} têtes</div>
+        <div class="kpi-sub">${totalKgViande > 0 ? totalKgViande.toFixed(0) + ' kg carcasse nette' : 'poids non saisi'}${nbAbatUnite > 0 ? ' · dont ' + nbAbatUnite + ' à l\'unité' : ''}</div>
       </div>` : ''}
-      ${totalKgVivant > 0 ? `<div class="kpi kpi-g">
-        <div class="kpi-lbl">Poids vif vendu</div>
-        <div class="kpi-val">${totalKgVivant.toFixed(0)} kg</div>
-        <div class="kpi-sub">ventes vivantes</div>
+      ${nbVivantes > 0 ? `<div class="kpi kpi-g">
+        <div class="kpi-lbl">Vendues vivantes</div>
+        <div class="kpi-val">${nbVivantes} têtes</div>
+        <div class="kpi-sub">${totalKgVivant > 0 ? totalKgVivant.toFixed(0) + ' kg vif' : 'poids non saisi'}${nbVivUnite > 0 ? ' · dont ' + nbVivUnite + ' à l\'unité' : ''}</div>
       </div>` : ''}
     </div>
 
@@ -15621,7 +15631,7 @@ async function renderLotReforme(lot, kpi, el) {
       ${allSorties.length > 0 ? `
       <div class="card-bd tbl-wrap">
         <table class="tbl">
-          <thead><tr><th>Date</th><th>Mode</th><th>Têtes</th><th>Poids</th><th>Recette</th><th>Référence</th><th>Observations</th><th></th></tr></thead>
+          <thead><tr><th>Date</th><th>Mode</th><th>Têtes</th><th>Poids</th><th>Prix</th><th>Recette</th><th>Référence</th><th>Observations</th><th></th></tr></thead>
           <tbody>${rows}</tbody>
         </table>
       </div>` : `
@@ -15655,7 +15665,13 @@ async function renderLotReforme(lot, kpi, el) {
           <div style="padding:10px;background:var(--amber-bg);border-radius:8px">
             <div style="font-size:10px;color:var(--amber-d);font-weight:700;margin-bottom:4px">TÊTES SORTIES</div>
             <div style="font-size:20px;font-weight:700;color:var(--amber-d)">${totalNbSortis}</div>
+            <div style="font-size:10px;color:var(--text3)">${nbAbattues} abattues · ${nbVivantes} vivantes</div>
           </div>
+          ${(nbAbatUnite + nbVivUnite) > 0 ? `<div style="padding:10px;background:#f5f5f5;border-radius:8px">
+            <div style="font-size:10px;color:var(--text3);font-weight:700;margin-bottom:4px">VENDUES À L'UNITÉ</div>
+            <div style="font-size:20px;font-weight:700">${nbAbatUnite + nbVivUnite}</div>
+            <div style="font-size:10px;color:var(--text3)">${totalNbSortis - nbAbatUnite - nbVivUnite} au poids</div>
+          </div>` : ''}
           <div style="padding:10px;background:var(--g4);border-radius:8px">
             <div style="font-size:10px;color:var(--g1);font-weight:700;margin-bottom:4px">RECETTE TOTALE</div>
             <div style="font-size:16px;font-weight:700;color:var(--g1)">${totalRecetteSortie.toLocaleString()} F</div>
