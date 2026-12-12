@@ -17201,6 +17201,13 @@ window.confirmFneAvoir = async function(){
   if(resp){ closeOverlay('mFneAvoir'); await renderCommandes(document.getElementById('contentArea')); }
 };
 
+// Ligne vendue à la pièce (par bête) : la facture affiche nb de pièces × prix/pièce
+// (le kg reste en mémo) ; sinon qté × PU habituels.
+function factureLigneAff(l){
+  if(l && l.modeVente==='piece' && l.nbPieces>0 && l.prixPiece>0)
+    return {qte:l.nbPieces, unite:'pièce', pu:l.prixPiece, memo:(l.qte?' <span style="font-size:10px;color:#666">('+l.qte+' '+esc(l.unite||'kg')+')</span>':'')};
+  return {qte:l.qte||0, unite:l.unite||'u', pu:l.prixUnit||0, memo:''};
+}
 function buildAndPrintFacture(s, c, cfg){
   const tvaApp   = cfg.tvaApplicable !== false;
   const tauxTva  = cfg.tauxTva ?? 18;
@@ -17219,7 +17226,8 @@ function buildAndPrintFacture(s, c, cfg){
     : [{designation:s.produit||'Produit',qte:s.qty||0,unite:'u',prixUnit:s.prixUnit||0,totalLigne:s.totalHT||0}];
   var rows       = lignes.map(l=>{
     var lt=l.totalLigne||Math.round((l.qte||0)*(l.prixUnit||0));
-    return `<tr><td>${esc(l.designation||'--')}</td><td style="text-align:right">${l.qte||0}</td><td>${esc(l.unite||'u')}</td><td style="text-align:right">${(l.prixUnit||0).toLocaleString('fr-FR')}</td><td style="text-align:right;font-weight:700">${lt.toLocaleString('fr-FR')}</td></tr>`;
+    var a=factureLigneAff(l);
+    return `<tr><td>${esc(l.designation||'--')}${a.memo}</td><td style="text-align:right">${a.qte}</td><td>${esc(a.unite)}</td><td style="text-align:right">${a.pu.toLocaleString('fr-FR')}</td><td style="text-align:right;font-weight:700">${lt.toLocaleString('fr-FR')}</td></tr>`;
   }).join('');
   var hist='';
   if(s.paiements && s.paiements.length){
@@ -17350,7 +17358,7 @@ window.envoyerFactureWhatsApp=async function(id){
   const paye=(s.paiements||[]).reduce((a,p)=>a+(p.montant||0),0);
   const reste=Math.max(0,totalTTC-paye);
   const lignes=(s.lignes&&s.lignes.length?s.lignes:[{designation:s.produit||'Produit',qte:s.qty||0,prixUnit:s.prixUnit||0}]);
-  const lignesTxt=lignes.map(l=>'• '+(l.designation||'')+' × '+(l.qte||0)+' — '+Math.round((l.qte||0)*(l.prixUnit||0)).toLocaleString('fr-FR')+' F').join('\n');
+  const lignesTxt=lignes.map(l=>{const a=factureLigneAff(l);return '• '+(l.designation||'')+' × '+a.qte+(a.unite==='pièce'?' pièce(s) à '+a.pu.toLocaleString('fr-FR')+' F':'')+' — '+Math.round(l.totalLigne||(l.qte||0)*(l.prixUnit||0)).toLocaleString('fr-FR')+' F';}).join('\n');
   const texte='🧾 *FACTURE '+(s.numFacture||s.ref||'')+'*\n'+(cfg.nomExploitation||'')+'\n━━━━━━━━━━━━━━━━\n'
     +'Bonjour '+(c.nom||'')+',\n\n'+lignesTxt+'\n\n'
     +'Total TTC : *'+Math.round(totalTTC).toLocaleString('fr-FR')+' F*\n'
