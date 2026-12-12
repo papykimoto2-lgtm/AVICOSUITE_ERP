@@ -13418,6 +13418,7 @@ window.migrerComptesPersonnel66=async function(){
 async function renderCompta(ca){
   const nbEnAttente = (await getTresorerieNonVentilee()).length;
   const nbAnciens = (await ecrituresAncienComptesPersonnel()).length;
+  const nbVentesAnc = (await ventesAMigrer()).length;
   const tabs=[
     {id:'journal',    icon:'fa-list',          label:'Journal général'},
     {id:'grandlivre', icon:'fa-book-open',     label:'Grand Livre'},
@@ -13430,11 +13431,49 @@ async function renderCompta(ca){
     <div class="page-header"><div class="page-header-title"><i class="fas fa-book" style="color:var(--g2)"></i> Comptabilité SYSCOHADA</div><button class="btn btn-gh btn-sm" onclick="ouvrirEtatCaisse()"><i class="fas fa-cash-register"></i> État de caisse</button></div>
     <div style="background:var(--amber-bg);border:1px solid var(--amber);border-radius:8px;padding:8px 14px;margin-bottom:12px;font-size:11px;color:var(--amber-d)">⚠️ Plan comptable simplifié généré automatiquement depuis l'activité de l'ERP — à faire valider par un expert-comptable avant toute déclaration officielle ou clôture d'exercice.</div>
     ${nbAnciens?`<div style="background:#fef2f2;border:1.5px solid var(--red);border-radius:8px;padding:9px 14px;margin-bottom:12px;font-size:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span style="flex:1">⚠️ <strong>${nbAnciens} écriture(s)</strong> utilisent les anciens comptes de personnel <strong>6410 / 6411</strong>. En SYSCOHADA, les charges de personnel relèvent de la <strong>classe 66</strong> (6611 salaires, 6641 charges sociales).</span><button class="btn btn-sm btn-p" onclick="migrerComptesPersonnel66()"><i class="fas fa-right-left"></i> Migrer vers la classe 66</button></div>`:''}
+    ${nbVentesAnc?`<div style="background:#fffbeb;border:1.5px solid var(--amber);border-radius:8px;padding:9px 14px;margin-bottom:12px;font-size:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span style="flex:1">⚠️ <strong>${nbVentesAnc} ancienne(s) vente(s)</strong> sans TVA figée ou sans écriture comptable. Migration : TVA 0 % (HT = TTC, comme comptabilisé) + écritures VE manquantes.</span><button class="btn btn-sm btn-p" onclick="migrerAnciennesVentes()"><i class="fas fa-right-left"></i> Migrer les ventes</button></div>`:''}
     <div class="tab-nav" id="comptaTabNav">${tabNav}</div>
     <div id="comptaTabContent" class="stock-page"></div>`;
   await renderComptaTab();
 }
 window.renderCompta=renderCompta;
+// ── Migration anciennes ventes : fige HT=TTC (TVA 0, telles que comptabilisées) + écritures VE manquantes ──
+async function ventesAMigrer(){
+  const [sales,ecr]=await Promise.all([getAll(S.SALES),getAll(S.ECRITURES)]);
+  const refs=new Set(ecr.map(e=>e.refSource));
+  return sales.filter(s=>(s.statut==='invoiced'||s.statut==='paid') && (s.totalTTC==null || !refs.has('VENTE-'+s.id)));
+}
+window.migrerAnciennesVentes=async function(){
+  const liste=await ventesAMigrer();
+  if(!liste.length) return toast('Rien à migrer');
+  if(!confirm('Migrer '+liste.length+' vente(s) ?\n• TVA figée à 0 % (HT = TTC) si absente\n• Écriture VE créée si manquante\nAucune écriture existante n\'est modifiée.')) return;
+  const [clients,ecr]=await Promise.all([getAll(S.CLIENTS),getAll(S.ECRITURES)]);
+  const refs=new Set(ecr.map(e=>e.refSource));
+  let figees=0, ecrites=0, echecs=0;
+  for(const s0 of liste){
+    try{
+      let s=s0;
+      if(s.totalTTC==null){
+        s=Object.assign({},s,{tauxTva:0,montantTva:0,totalTTC:s.totalHT||0,tvaMigree:true,ts:Date.now()});
+        await updRec(S.SALES,s.id,s); figees++;
+      }
+      if(!refs.has('VENTE-'+s.id) && (s.totalHT||0)>0){
+        const c=clients.find(x=>x.id===s.clientId);
+        const cash=!s.numFacture; // paiement comptant direct
+        await passerEcriture({
+          date:s.dateFacture||s.date||new Date().toISOString().slice(0,10), journal:'VE',
+          libelle:(cash?'Vente comptant ':'Facture '+(s.numFacture||'')+' ')+(s.ref||'')+' — '+(c?.nom||''),
+          lignes:lignesVenteTva(cash?{compte:compteTresorerie(s.paie),libelle:'Encaissement comptant',tiersId:s.clientId,tiersNom:c?.nom}:{compte:'411',libelle:c?.nom||'Client',tiersId:s.clientId,tiersNom:c?.nom}, s, {tauxTva:0,montantTva:0}),
+          refSource:'VENTE-'+s.id
+        });
+        ecrites++;
+      }
+    }catch(e){ echecs++; console.warn('Migration vente '+s0.id+' :',e.message); }
+  }
+  toast('Migration : '+figees+' vente(s) figée(s), '+ecrites+' écriture(s) créée(s)'+(echecs?', '+echecs+' échec(s)':''), echecs?'err':undefined);
+  await renderCompta(document.getElementById('contentArea'));
+};
+
 window.ouvrirEtatCaisse=async function(){
   comptaTab='grandlivre'; comptaCompteSel='571';
   await renderCompta(document.getElementById('contentArea'));
