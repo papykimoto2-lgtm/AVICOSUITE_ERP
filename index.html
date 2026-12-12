@@ -3404,6 +3404,8 @@ const PLAN_COMPTABLE = {
   '6411':{lbl:'[ancien] Charges sociales — à migrer vers 6641',classe:6,legacy:true,vers:'6641'},
   '6813':{lbl:'Dotations aux amortissements',classe:6},
   '701':{lbl:'Ventes — produits avicoles',classe:7},
+  '7011':{lbl:'Ventes d\'animaux vivants (volailles)',classe:7},
+  '7012':{lbl:'Ventes de carcasses (viande abattue)',classe:7},
   '7071':{lbl:'Ports et frais accessoires facturés (livraison)',classe:7},
   '4431':{lbl:'État — TVA facturée sur ventes',classe:4},
   '758':{lbl:'Autres produits divers (subventions, primes)',classe:7},
@@ -13416,6 +13418,7 @@ window.migrerComptesPersonnel66=async function(){
   await renderCompta(document.getElementById('contentArea'));
 };
 async function renderCompta(ca){
+  const nbSorties701 = (await ecrituresSortie701()).length;
   const nbEnAttente = (await getTresorerieNonVentilee()).length;
   const nbAnciens = (await ecrituresAncienComptesPersonnel()).length;
   const nbVentesAnc = (await ventesAMigrer()).length;
@@ -13432,11 +13435,30 @@ async function renderCompta(ca){
     <div style="background:var(--amber-bg);border:1px solid var(--amber);border-radius:8px;padding:8px 14px;margin-bottom:12px;font-size:11px;color:var(--amber-d)">⚠️ Plan comptable simplifié généré automatiquement depuis l'activité de l'ERP — à faire valider par un expert-comptable avant toute déclaration officielle ou clôture d'exercice.</div>
     ${nbAnciens?`<div style="background:#fef2f2;border:1.5px solid var(--red);border-radius:8px;padding:9px 14px;margin-bottom:12px;font-size:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span style="flex:1">⚠️ <strong>${nbAnciens} écriture(s)</strong> utilisent les anciens comptes de personnel <strong>6410 / 6411</strong>. En SYSCOHADA, les charges de personnel relèvent de la <strong>classe 66</strong> (6611 salaires, 6641 charges sociales).</span><button class="btn btn-sm btn-p" onclick="migrerComptesPersonnel66()"><i class="fas fa-right-left"></i> Migrer vers la classe 66</button></div>`:''}
     ${nbVentesAnc?`<div style="background:#fffbeb;border:1.5px solid var(--amber);border-radius:8px;padding:9px 14px;margin-bottom:12px;font-size:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span style="flex:1">⚠️ <strong>${nbVentesAnc} ancienne(s) vente(s)</strong> sans TVA figée ou sans écriture comptable. Migration : TVA 0 % (HT = TTC, comme comptabilisé) + écritures VE manquantes.</span><button class="btn btn-sm btn-p" onclick="migrerAnciennesVentes()"><i class="fas fa-right-left"></i> Migrer les ventes</button></div>`:''}
+    ${nbSorties701?`<div style="background:#fffbeb;border:1.5px solid var(--amber);border-radius:8px;padding:9px 14px;margin-bottom:12px;font-size:12px;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span style="flex:1">⚠️ <strong>${nbSorties701} écriture(s)</strong> de sorties de lot en <strong>701</strong>. Séparer : <strong>7011</strong> animaux vivants · <strong>7012</strong> carcasses.</span><button class="btn btn-sm btn-p" onclick="migrerSorties701()"><i class="fas fa-right-left"></i> Séparer 701</button></div>`:''}
     <div class="tab-nav" id="comptaTabNav">${tabNav}</div>
     <div id="comptaTabContent" class="stock-page"></div>`;
   await renderComptaTab();
 }
 window.renderCompta=renderCompta;
+// Séparation 701 : écritures de sorties (réf. SORTIE-…-viv / -abat) → 7011 vivants / 7012 carcasses. Idempotent.
+function compteVenteSortie(e){ const r=e.refSource||'', l=e.libelle||''; if(/^SORTIE-.*-viv$/.test(r)||(/^TRESO-/.test(r)&&e.journal==='VE'&&/^Vente vivante lot /.test(l))) return '7011'; if(/^SORTIE-.*-abat$/.test(r)||(/^TRESO-/.test(r)&&e.journal==='VE'&&/^Abattage lot /.test(l))) return '7012'; return null; }
+async function ecrituresSortie701(){
+  const ecr=await getAll(S.ECRITURES);
+  return ecr.filter(e=>compteVenteSortie(e) && (e.lignes||[]).some(l=>l.compte==='701'));
+}
+window.migrerSorties701=async function(){
+  const liste=await ecrituresSortie701();
+  if(!liste.length) return toast('Rien à séparer');
+  if(!confirm('Séparer '+liste.length+' écriture(s) ?\n• vivants : 701 → 7011\n• carcasses : 701 → 7012\nMontants et équilibre inchangés. Sauvegarde conseillée.')) return;
+  for(const e of liste){
+    const cpt=compteVenteSortie(e);
+    await updRec(S.ECRITURES,e.id,Object.assign({},e,{lignes:e.lignes.map(l=>l.compte==='701'?Object.assign({},l,{compte:cpt,libelle:PLAN_COMPTABLE[cpt].lbl}):l),sep701:true}));
+  }
+  toast('✅ '+liste.length+' écriture(s) séparée(s)');
+  await renderCompta(document.getElementById('contentArea'));
+};
+
 // ── Migration anciennes ventes : fige HT=TTC (TVA 0, telles que comptabilisées) + écritures VE manquantes ──
 async function ventesAMigrer(){
   const [sales,ecr]=await Promise.all([getAll(S.SALES),getAll(S.ECRITURES)]);
@@ -16334,10 +16356,10 @@ window.saveReforme = async function() {
     if (cv.ttc > 0) {
       const lib = `Vente vivante lot ${window._lot?.nom||flockId}` + (venteViv === 'unite' ? ` (${nbTetesVivant} bêtes à l'unité)` : '');
       if (paieMode === 'credit') {
-        await comptabiliserSortie({ date, libelle: lib, ...cv, paieMode, clientId, clientNom, refSource: cleS + '-viv' });
+        await comptabiliserSortie({ date, libelle: lib, ...cv, paieMode, clientId, clientNom, refSource: cleS + '-viv', compteVente: '7011' });
       } else {
         const tid = await addRec(S.TRESORERIE, { type: 'entree', date, categorie: 'vente', libelle: lib, ref, montant: cv.ttc, ts: Date.now() });
-        await comptabiliserSortie({ date, libelle: lib, ...cv, paieMode, clientId, clientNom, refSource: 'TRESO-' + tid });
+        await comptabiliserSortie({ date, libelle: lib, ...cv, paieMode, clientId, clientNom, refSource: 'TRESO-' + tid, compteVente: '7011' });
       }
     }
   }
@@ -16383,10 +16405,10 @@ window.saveReforme = async function() {
     if (ca.ttc > 0) {
       const lib = `Abattage lot ${window._lot?.nom||flockId}` + (venteAbat === 'unite' ? ` (${nbTetesAbat} bêtes à l'unité)` : '');
       if (paieMode === 'credit') {
-        await comptabiliserSortie({ date, libelle: lib, ...ca, paieMode, clientId, clientNom, refSource: cleS + '-abat' });
+        await comptabiliserSortie({ date, libelle: lib, ...ca, paieMode, clientId, clientNom, refSource: cleS + '-abat', compteVente: '7012' });
       } else {
         const tid = await addRec(S.TRESORERIE, { type: 'entree', date, categorie: 'vente', libelle: lib, ref, montant: ca.ttc, ts: Date.now() });
-        await comptabiliserSortie({ date, libelle: lib, ...ca, paieMode, clientId, clientNom, refSource: 'TRESO-' + tid });
+        await comptabiliserSortie({ date, libelle: lib, ...ca, paieMode, clientId, clientNom, refSource: 'TRESO-' + tid, compteVente: '7012' });
       }
     }
   }
@@ -16401,14 +16423,14 @@ window.saveReforme = async function() {
 // avec ses enregistrements dérivés (stock viande, trésorerie, abattage de compatibilité).
 // Comptabilisation d'une branche de sortie (partie double SYSCOHADA) :
 // D 571/521 (encaissé) ou 411 (à crédit) = TTC ; C 701 ventes HT ; C 7071 livraison facturée ; C 4431 TVA facturée.
-async function comptabiliserSortie({ date, libelle, ht, frais, tva, paieMode, clientId, clientNom, refSource }) {
+async function comptabiliserSortie({ date, libelle, ht, frais, tva, paieMode, clientId, clientNom, refSource, compteVente }) {
   const ttc = Math.round(ht) + Math.round(frais) + Math.round(tva);
   if (ttc <= 0) return null;
   const debit = paieMode === 'credit'
     ? { compte: '411', libelle: clientNom || 'Client', debit: ttc, credit: 0, tiersId: clientId || null, tiersNom: clientNom || '' }
     : { compte: compteTresorerie(paieMode), libelle: 'Encaissement ' + (paieMode || 'especes'), debit: ttc, credit: 0 };
   const lignes = [debit];
-  if (ht > 0) lignes.push({ compte: '701', libelle: 'Ventes produits avicoles', debit: 0, credit: Math.round(ht) });
+  if (ht > 0) lignes.push({ compte: compteVente || '701', libelle: (PLAN_COMPTABLE[compteVente]||PLAN_COMPTABLE['701']).lbl, debit: 0, credit: Math.round(ht) });
   if (frais > 0) lignes.push({ compte: '7071', libelle: 'Frais de livraison facturés', debit: 0, credit: Math.round(frais) });
   if (tva > 0) lignes.push({ compte: '4431', libelle: 'TVA facturée', debit: 0, credit: Math.round(tva) });
   return passerEcriture({ date, journal: 'VE', libelle, lignes, refSource });
