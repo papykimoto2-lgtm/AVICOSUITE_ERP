@@ -3401,6 +3401,8 @@ const PLAN_COMPTABLE = {
   '6411':{lbl:'[ancien] Charges sociales — à migrer vers 6641',classe:6,legacy:true,vers:'6641'},
   '6813':{lbl:'Dotations aux amortissements',classe:6},
   '701':{lbl:'Ventes — produits avicoles',classe:7},
+  '7071':{lbl:'Ports et frais accessoires facturés (livraison)',classe:7},
+  '4431':{lbl:'État — TVA facturée sur ventes',classe:4},
   '758':{lbl:'Autres produits divers (subventions, primes)',classe:7},
   '162':{lbl:'Emprunts',classe:1},
   '168':{lbl:'Autres emprunts et dettes (financement investisseurs)',classe:1},
@@ -16265,6 +16267,19 @@ window.saveReforme = async function() {
   // Modification : on retire l'ancienne sortie (et ses mouvements/trésorerie) une fois les validations passées
   if (window._editSortie) { await purgeSortie(window._editSortie); window._editSortie = null; }
 
+  // Ventilation TVA / livraison par branche (la livraison est rattachée à la 1re branche comptabilisée)
+  const clientNom = clientId ? ((await getAll(S.CLIENTS)).find(c => c.id === clientId)?.nom || '') : '';
+  const brVivant = (mode === 'vivant' || mode === 'mixte') ? recetteViv : null;
+  const brAbat = (mode === 'abattage' || mode === 'mixte') ? recetteAbat : null;
+  const tvaTot = tvaApp ? Math.round((recetteTotale + fraisLivraison) * tauxTva / 100) : 0;
+  const premiere = brVivant != null ? 'viv' : 'abat';
+  const partCompta = (br, cle) => {
+    const frais = cle === premiere ? fraisLivraison : 0;
+    const tvaBr = !tvaApp ? 0 : (cle === premiere && brVivant != null && brAbat != null ? Math.round((br + frais) * tauxTva / 100) : (cle === premiere && !(brVivant != null && brAbat != null) ? tvaTot : tvaTot - Math.round((brVivant + fraisLivraison) * tauxTva / 100)));
+    return { ht: br, frais, tva: tvaBr, ttc: br + frais + tvaBr };
+  };
+  const cleS = cleSortie(flockId, date, ref);
+
   if (mode === 'vivant' || mode === 'mixte') {
     // Enregistrer vente vivante
     await addRec(S.VENTE_VIVANT, {
@@ -16273,13 +16288,16 @@ window.saveReforme = async function() {
       venteViv, prixUnite: venteViv === 'unite' ? prixUniteViv : 0,
       paieMode, ...facto, observations: obs, ts: Date.now()
     });
-    // Trésorerie auto
-    if (recetteViv > 0) {
-      await addRec(S.TRESORERIE, {
-        type: 'entree', date, categorie: 'vente',
-        libelle: `Vente vivante lot ${window._lot?.nom||flockId}` + (venteViv === 'unite' ? ` (${nbTetesVivant} bêtes à l'unité)` : ''),
-        ref, montant: recetteViv, ts: Date.now()
-      });
+    // Trésorerie (encaissé TTC) + écriture comptable ; à crédit : créance client 411, pas d'encaissement
+    const cv = partCompta(recetteViv, 'viv');
+    if (cv.ttc > 0) {
+      const lib = `Vente vivante lot ${window._lot?.nom||flockId}` + (venteViv === 'unite' ? ` (${nbTetesVivant} bêtes à l'unité)` : '');
+      if (paieMode === 'credit') {
+        await comptabiliserSortie({ date, libelle: lib, ...cv, paieMode, clientId, clientNom, refSource: cleS + '-viv' });
+      } else {
+        const tid = await addRec(S.TRESORERIE, { type: 'entree', date, categorie: 'vente', libelle: lib, ref, montant: cv.ttc, ts: Date.now() });
+        await comptabiliserSortie({ date, libelle: lib, ...cv, paieMode, clientId, clientNom, refSource: 'TRESO-' + tid });
+      }
     }
   }
 
@@ -16319,13 +16337,16 @@ window.saveReforme = async function() {
         date, ts: Date.now()
       });
     }
-    // Trésorerie
-    if (recetteAbat > 0) {
-      await addRec(S.TRESORERIE, {
-        type: 'entree', date, categorie: 'vente',
-        libelle: `Abattage lot ${window._lot?.nom||flockId}` + (venteAbat === 'unite' ? ` (${nbTetesAbat} bêtes à l'unité)` : ''),
-        ref, montant: recetteAbat, ts: Date.now()
-      });
+    // Trésorerie (encaissé TTC) + écriture comptable ; à crédit : créance client 411
+    const ca = partCompta(recetteAbat, 'abat');
+    if (ca.ttc > 0) {
+      const lib = `Abattage lot ${window._lot?.nom||flockId}` + (venteAbat === 'unite' ? ` (${nbTetesAbat} bêtes à l'unité)` : '');
+      if (paieMode === 'credit') {
+        await comptabiliserSortie({ date, libelle: lib, ...ca, paieMode, clientId, clientNom, refSource: cleS + '-abat' });
+      } else {
+        const tid = await addRec(S.TRESORERIE, { type: 'entree', date, categorie: 'vente', libelle: lib, ref, montant: ca.ttc, ts: Date.now() });
+        await comptabiliserSortie({ date, libelle: lib, ...ca, paieMode, clientId, clientNom, refSource: 'TRESO-' + tid });
+      }
     }
   }
 
@@ -16337,6 +16358,21 @@ window.saveReforme = async function() {
 
 // Supprime une sortie complète (même lot + réf + date : abattage ET vente vivante d'une sortie mixte)
 // avec ses enregistrements dérivés (stock viande, trésorerie, abattage de compatibilité).
+// Comptabilisation d'une branche de sortie (partie double SYSCOHADA) :
+// D 571/521 (encaissé) ou 411 (à crédit) = TTC ; C 701 ventes HT ; C 7071 livraison facturée ; C 4431 TVA facturée.
+async function comptabiliserSortie({ date, libelle, ht, frais, tva, paieMode, clientId, clientNom, refSource }) {
+  const ttc = Math.round(ht) + Math.round(frais) + Math.round(tva);
+  if (ttc <= 0) return null;
+  const debit = paieMode === 'credit'
+    ? { compte: '411', libelle: clientNom || 'Client', debit: ttc, credit: 0, tiersId: clientId || null, tiersNom: clientNom || '' }
+    : { compte: compteTresorerie(paieMode), libelle: 'Encaissement ' + (paieMode || 'especes'), debit: ttc, credit: 0 };
+  const lignes = [debit];
+  if (ht > 0) lignes.push({ compte: '701', libelle: 'Ventes produits avicoles', debit: 0, credit: Math.round(ht) });
+  if (frais > 0) lignes.push({ compte: '7071', libelle: 'Frais de livraison facturés', debit: 0, credit: Math.round(frais) });
+  if (tva > 0) lignes.push({ compte: '4431', libelle: 'TVA facturée', debit: 0, credit: Math.round(tva) });
+  return passerEcriture({ date, journal: 'VE', libelle, lignes, refSource });
+}
+const cleSortie = (flockId, date, ref) => 'SORTIE-' + flockId + '-' + date + '-' + (ref || '');
 async function purgeSortie(o) {
   const { flockId, ref, date, id, src } = o;
   const [refs, vivs] = await Promise.all([getAll(S.REFORME), getAll(S.VENTE_VIVANT)]);
@@ -16345,8 +16381,9 @@ async function purgeSortie(o) {
   const vivantes = vivs.filter(v => memeSortie(v) || (src === 'vivant' && v.id === id));
   if (ref) {
     for (const m of (await getAll(S.MVTS)).filter(m => m.ref === ref && m.date === date)) await delRec(S.MVTS, m.id);
-    for (const t of (await getAll(S.TRESORERIE)).filter(t => t.ref === ref && t.date === date)) await delRec(S.TRESORERIE, t.id);
+    for (const t of (await getAll(S.TRESORERIE)).filter(t => t.ref === ref && t.date === date)) { await annulerEcritures('TRESO-' + t.id); await delRec(S.TRESORERIE, t.id); }
   }
+  { const k = cleSortie(flockId, date, ref); await annulerEcritures(k + '-viv'); await annulerEcritures(k + '-abat'); }
   for (const r of reformes) {
     // SLAUGHTER n'a pas de champ ref — rapprochement par lot/date/poids carcasse.
     for (const sl of (await getByIdx(S.SLAUGHTER, 'flockId', r.flockId)).filter(x => x.date === r.date && x.meatKg === r.poidsCarcasse && x.viaReforme)) await delRec(S.SLAUGHTER, sl.id);
