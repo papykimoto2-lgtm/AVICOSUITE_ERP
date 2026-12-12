@@ -2221,13 +2221,6 @@ h1,h2,h3,.modal h3,.page-header-title,.lot-title,.app-logo h1{font-family:var(--
       <div class="fg" id="reformePrixVivantRow"><label>Prix vente (FCFA/kg) *</label><input id="reformePrixVivant" type="number" min="0" placeholder="0" oninput="calcReforme()"></div>
       <div class="fg" id="reformePrixUniteVivRow" style="display:none"><label>Prix de vente par bête (FCFA) *</label><input id="reformePrixUniteViv" type="number" min="0" placeholder="0" oninput="calcReforme()"></div>
       <div class="fg"><label>Poids moyen par tête (g)</label><input id="reformePoidsMoyen" type="number" step="1" placeholder="0 (auto)" readonly style="background:#f0fdf4;font-weight:700"></div>
-      <div class="fg"><label>Mode de paiement</label><select id="reformePaieMode">
-        <option value="especes">Espèces</option>
-        <option value="wave">Wave</option>
-        <option value="orange_money">Orange Money</option>
-        <option value="mtn">MTN Money</option>
-        <option value="credit">Crédit</option>
-      </select></div>
     </div>
   </div>
 
@@ -2246,6 +2239,14 @@ h1,h2,h3,.modal h3,.page-header-title,.lot-title,.app-logo h1{font-family:var(--
   <div style="background:#f8fafc;border:1.5px solid var(--border,#e5e7eb);border-radius:12px;padding:14px;margin-bottom:12px">
     <div style="font-weight:700;font-size:12px;margin-bottom:10px">🧾 Facturation &amp; livraison</div>
     <div class="form-grid">
+      <div class="fg"><label>Mode de paiement</label><select id="reformePaieMode">
+        <option value="especes">Espèces</option>
+        <option value="wave">Wave</option>
+        <option value="orange_money">Orange Money</option>
+        <option value="mtn">MTN Money</option>
+        <option value="virement">Virement / chèque</option>
+        <option value="credit">Crédit (à encaisser plus tard)</option>
+      </select></div>
       <div class="fg"><label>TVA sur la facture</label><label style="display:flex;align-items:center;gap:8px;font-weight:600;cursor:pointer"><input type="checkbox" id="reformeTva" onchange="document.getElementById('reformeTauxTvaRow').style.display=this.checked?'':'none';calcReforme()"> Appliquer la TVA</label></div>
       <div class="fg" id="reformeTauxTvaRow" style="display:none"><label>Taux TVA (%)</label><input id="reformeTauxTva" type="number" min="0" max="50" step="0.5" value="18" oninput="calcReforme()"></div>
       <div class="fg"><label>Mode d'enlèvement</label><select id="reformeEnlev" onchange="document.getElementById('reformeFraisLivRow').style.display=this.value==='enlevement'?'none':'';if(this.value==='enlevement')document.getElementById('reformeFraisLiv').value='';calcReforme()">
@@ -15991,6 +15992,7 @@ async function renderLotReforme(lot, kpi, el) {
     <div class="card">
       <div class="card-hd">
         <span>${isLayer ? '🔄 Sorties & réforme — ' + esc(lot.nom) : '🏁 Historique des sorties — ' + esc(lot.nom)}</span>
+        <button class="btn btn-gh btn-sm" onclick="openFactureGroupee()" title="Une facture pour plusieurs lots d'un même client"><i class="fas fa-file-invoice"></i> Facture groupée</button>
         <button class="btn btn-r btn-sm" onclick="openReformeModal(${lot.id},'${lot.type}')">
           <i class="fas fa-plus"></i> ${isLayer ? 'Nouvelle sortie réforme' : 'Nouvelle sortie lot'}
         </button>
@@ -16064,7 +16066,7 @@ window.openReformeModal = async function(flockId, flockType) {
     const sv = (i, v) => { const e = document.getElementById(i); if (e) e.value = v; };
     document.getElementById('reformeTva').checked = false;
     document.getElementById('reformeTauxTvaRow').style.display = 'none';
-    sv('reformeTauxTva', cfg0.tauxTva ?? 18); sv('reformeEnlev', 'enlevement'); sv('reformeFraisLiv', '');
+    sv('reformeTauxTva', cfg0.tauxTva ?? 18); sv('reformeEnlev', 'enlevement'); sv('reformeFraisLiv', ''); sv('reformePaieMode', 'especes');
     document.getElementById('reformeFraisLivRow').style.display = 'none'; }
   document.getElementById('reformeFlockId').value = flockId;
   document.getElementById('reformeFlockType').value = flockType;
@@ -16237,7 +16239,7 @@ window.saveReforme = async function() {
   const tauxTva = tvaApp ? Math.max(0, Math.min(50, parseFloat(document.getElementById('reformeTauxTva').value) || 0)) : 0;
   const modeEnlev = ['livraison_ferme', 'transporteur'].includes(document.getElementById('reformeEnlev').value) ? document.getElementById('reformeEnlev').value : 'enlevement';
   const fraisLivraison = modeEnlev === 'enlevement' ? 0 : Math.max(0, parseFloat(document.getElementById('reformeFraisLiv').value) || 0);
-  const facto = { tvaApp, tauxTva, modeEnlev, fraisLivraison };
+  const facto = { tvaApp, tauxTva, modeEnlev, fraisLivraison, paieMode };
   const venteViv = document.getElementById('reformeVenteViv').value === 'unite' ? 'unite' : 'kg';
   const prixUniteViv = parseFloat(document.getElementById('reformePrixUniteViv').value) || 0;
   const recetteViv = recetteVivant(venteViv, poidsVivant, prixVivant, nbTetesVivant, prixUniteViv);
@@ -16440,11 +16442,11 @@ window.editSortie = async function(id, src) {
     set('reformePoidsVivant', V.poidsVivant);
     segVente('reformeVenteViv', V.venteViv === 'unite' ? 'unite' : 'kg');
     if (V.venteViv === 'unite') set('reformePrixUniteViv', V.prixUnite); else set('reformePrixVivant', V.prixVivant);
-    if (V.paieMode) set('reformePaieMode', V.paieMode);
     if (mode === 'mixte') set('reformeNbTetesVivant', V.nbTetes);
   }
   if (mode !== 'mixte') set('reformeNbTetes', nbOld);
   { const F0 = R || V;
+    set('reformePaieMode', F0.paieMode || 'especes');
     document.getElementById('reformeTva').checked = !!F0.tvaApp;
     document.getElementById('reformeTauxTvaRow').style.display = F0.tvaApp ? '' : 'none';
     if (F0.tvaApp) set('reformeTauxTva', F0.tauxTva);
@@ -16463,48 +16465,43 @@ function factureSortieTotaux(R, V) {
   const baseHT = ht + frais, tva = tvaApp ? Math.round(baseHT * taux / 100) : 0;
   return { ht, frais, tvaApp, taux, baseHT, tva, ttc: baseHT + tva, modeEnlev: F0.modeEnlev || 'enlevement', detail: !!(frais || tvaApp) };
 }
-// Envoi de la facture de sortie par WhatsApp (numéro du client, sinon saisie)
-window.envoyerSortieWhatsApp = async function(id, src) {
-  const g = await trouverSortie(id, src);
-  if (!g) { toast('Sortie introuvable', 'err'); return; }
-  const [clients, cfg] = await Promise.all([getAll(S.CLIENTS), getExploitationSettings()]);
-  const lot = window._lot || {};
-  const c = clients.find(x => x.id === g.rec.clientId) || {};
-  const R = g.reforme, V = g.vivant, F = n => Math.round(n || 0).toLocaleString('fr-FR');
+// ── Facture de sortie : une ou plusieurs sorties (lots différents) d'un même client ──
+function groupeSortie(rec, R, V, lotNom) {
+  return { lotNom: lotNom || '', date: rec.date || '', ref: rec.ref || '', observations: rec.observations || '', R, V, T: factureSortieTotaux(R, V) };
+}
+function totauxGroupes(gs) {
+  const sum = k => gs.reduce((a, g) => a + (g.T[k] || 0), 0);
+  const taux = [...new Set(gs.filter(g => g.T.tvaApp).map(g => g.T.taux))];
+  const uniq = f => [...new Set(gs.map(f).filter(Boolean))];
+  return {
+    nb: gs.reduce((a, g) => a + (g.R?.nbTetes || 0) + (g.V?.nbTetes || 0), 0),
+    ht: sum('ht'), frais: sum('frais'), baseHT: sum('baseHT'), tva: sum('tva'), ttc: sum('ttc'),
+    tvaApp: gs.some(g => g.T.tvaApp), taux: taux.length === 1 ? taux[0] : null, detail: gs.some(g => g.T.detail),
+    enlev: uniq(g => ENLEV_LABEL[g.T.modeEnlev] || ENLEV_LABEL.enlevement),
+    paie: uniq(g => PAIE_MODE_LABEL[g.R?.paieMode || g.V?.paieMode] || (g.R?.paieMode || g.V?.paieMode)),
+    lots: uniq(g => g.lotNom), dates: uniq(g => g.date), refs: uniq(g => g.ref)
+  };
+}
+function factureSortieHtml(gs, c, cfg) {
+  const F = n => Math.round(n || 0).toLocaleString('fr-FR');
+  const multi = gs.length > 1, G = totauxGroupes(gs);
   const lignes = [];
-  if (R) lignes.push('• 🔪 Abattage × ' + (R.nbTetes || 0) + (R.venteAbat === 'unite' ? ' à ' + F(R.prixUnite) + ' F/bête' : (R.poidsCarcasse ? ' — ' + (+R.poidsCarcasse.toFixed(1)) + ' kg carc.' : '')) + ' — ' + F(R.recetteTotale) + ' F');
-  if (V) lignes.push('• 🐓 Vivant × ' + (V.nbTetes || 0) + (V.venteViv === 'unite' ? ' à ' + F(V.prixUnite) + ' F/bête' : (V.poidsVivant ? ' — ' + V.poidsVivant + ' kg vif' : '')) + ' — ' + F(V.recetteTotale) + ' F');
-  const T = factureSortieTotaux(R, V);
-  const texte = '🧾 *FACTURE DE SORTIE*\n' + (g.rec.ref || '') + '\n' + (cfg.nomExploitation || '') + '\n━━━━━━━━━━━━━━━━\n'
-    + 'Bonjour ' + (c.nom || '') + ',\n\nLot ' + (lot.nom || '') + ' — ' + (g.rec.date || '') + '\n' + lignes.join('\n') + '\n\n'
-    + (T.frais ? 'Livraison (' + (ENLEV_LABEL[T.modeEnlev] || '') + ') : ' + F(T.frais) + ' F\n' : '')
-    + (T.tvaApp ? 'Total HT : ' + F(T.baseHT) + ' F\nTVA ' + T.taux + '% : ' + F(T.tva) + ' F\n' : '')
-    + (T.detail ? '' : '\n') + 'Total' + (T.tvaApp ? ' TTC' : '') + ' : *' + F(T.ttc) + ' F*\nEnlèvement : ' + (ENLEV_LABEL[T.modeEnlev] || ENLEV_LABEL.enlevement);
-  let tel = c.tel;
-  if (!tel) { tel = prompt('Numéro WhatsApp du client (+225…) :'); if (!tel) return; }
-  envoyerWhatsApp(texte, tel);
-};
-
-window.imprimerSortie = async function(id, src) {
-  const g = await trouverSortie(id, src);
-  if (!g) { toast('Sortie introuvable', 'err'); return; }
-  const [clients, cfg] = await Promise.all([getAll(S.CLIENTS), getExploitationSettings()]);
-  const lot = window._lot || {};
-  const c = clients.find(x => x.id === g.rec.clientId) || {};
-  const R = g.reforme, V = g.vivant, F = n => Math.round(n || 0).toLocaleString('fr-FR');
-  const lignes = [];
-  if (R) {
-    const u = R.venteAbat === 'unite';
-    lignes.push(`<tr><td>🔪 Abattage</td><td style="text-align:right">${R.nbTetes || 0}</td><td style="text-align:right">${R.poidsVif ? R.poidsVif + ' kg vif → ' + (+(R.poidsCarcasse || 0).toFixed(1)) + ' kg carc.' : '—'}</td><td style="text-align:right">${u ? F(R.prixUnite) + ' F/bête' : (R.prixCarcasse ? F(R.prixCarcasse) + ' F/kg carc.' : '—')}</td><td style="text-align:right;font-weight:700">${F(R.recetteTotale)}</td></tr>`);
-  }
-  if (V) {
-    const u = V.venteViv === 'unite';
-    lignes.push(`<tr><td>🐓 Vente vivante</td><td style="text-align:right">${V.nbTetes || 0}</td><td style="text-align:right">${V.poidsVivant ? V.poidsVivant + ' kg vif' : '—'}</td><td style="text-align:right">${u ? F(V.prixUnite) + ' F/bête' : (V.prixVivant ? F(V.prixVivant) + ' F/kg vif' : '—')}</td><td style="text-align:right;font-weight:700">${F(V.recetteTotale)}</td></tr>`);
-  }
-  const nb = (R?.nbTetes || 0) + (V?.nbTetes || 0), total = (R?.recetteTotale || 0) + (V?.recetteTotale || 0);
-  const T = factureSortieTotaux(R, V);
-  if (!cfg.logoBase64) toast('Logo absent : à importer dans Paramètres → Exploitation', 'warn');
-  const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(g.rec.ref || 'Sortie')}</title><style>
+  gs.forEach(g => {
+    const sub = `<div style="font-size:10px;color:#777">${esc(g.lotNom)}${multi ? ' · ' + esc(g.date) : ''}${g.ref && multi ? ' · ' + esc(g.ref) : ''}</div>`;
+    if (g.R) {
+      const u = g.R.venteAbat === 'unite';
+      lignes.push(`<tr><td>🔪 Abattage${sub}</td><td style="text-align:right">${g.R.nbTetes || 0}</td><td style="text-align:right">${g.R.poidsVif ? g.R.poidsVif + ' kg vif → ' + (+(g.R.poidsCarcasse || 0).toFixed(1)) + ' kg carc.' : '—'}</td><td style="text-align:right">${u ? F(g.R.prixUnite) + ' F/bête' : (g.R.prixCarcasse ? F(g.R.prixCarcasse) + ' F/kg carc.' : '—')}</td><td style="text-align:right;font-weight:700">${F(g.R.recetteTotale)}</td></tr>`);
+    }
+    if (g.V) {
+      const u = g.V.venteViv === 'unite';
+      lignes.push(`<tr><td>🐓 Vente vivante${sub}</td><td style="text-align:right">${g.V.nbTetes || 0}</td><td style="text-align:right">${g.V.poidsVivant ? g.V.poidsVivant + ' kg vif' : '—'}</td><td style="text-align:right">${u ? F(g.V.prixUnite) + ' F/bête' : (g.V.prixVivant ? F(g.V.prixVivant) + ' F/kg vif' : '—')}</td><td style="text-align:right;font-weight:700">${F(g.V.recetteTotale)}</td></tr>`);
+    }
+    if (g.T.frais) lignes.push(`<tr><td colspan="4" style="color:#555">Frais de livraison — ${esc(g.lotNom)}</td><td style="text-align:right">${F(g.T.frais)}</td></tr>`);
+  });
+  const pertes = gs.reduce((a, g) => a + (g.R?.pertesSanit || 0), 0);
+  const obs = gs.map(g => g.observations ? (multi ? esc(g.lotNom) + ' : ' : '') + esc(g.observations) : '').filter(Boolean).join(' — ');
+  const label = G.refs.join(' · ');
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(label || 'Facture de sortie')}</title><style>
     body{font-family:Arial,sans-serif;font-size:12px;color:#222;margin:0;padding:20px}
     .doc{max-width:700px;margin:0 auto}
     .hdr{display:flex;justify-content:space-between;border-bottom:2px solid #2d6a4f;padding-bottom:10px;margin-bottom:14px}
@@ -16518,23 +16515,115 @@ window.imprimerSortie = async function(id, src) {
   </style></head><body>
   <div class="preview-bar"><span>📄 Aperçu avant impression</span><button onclick="window.print()">🖨️ Imprimer</button></div>
   <div class="doc">
-    <div class="hdr">${buildEmetteurHeader(cfg, true)}<div style="text-align:right"><div class="doc-type">FACTURE DE SORTIE</div><div style="font-size:11px;color:#888">${esc(g.rec.ref || '')}</div></div></div>
-    <table><tr><th>Lot</th><td>${esc(lot.nom || '')}</td><th>Date</th><td>${esc(g.rec.date || '—')}</td></tr>
+    <div class="hdr">${buildEmetteurHeader(cfg, true)}<div style="text-align:right"><div class="doc-type">FACTURE DE SORTIE</div><div style="font-size:11px;color:#888">${esc(label)}</div></div></div>
+    <table><tr><th>${G.lots.length > 1 ? 'Lots' : 'Lot'}</th><td>${esc(G.lots.join(', '))}</td><th>Date${G.dates.length > 1 ? 's' : ''}</th><td>${esc(G.dates.join(', ') || '—')}</td></tr>
     <tr><th>Client</th><td>${esc(c.nom || '—')}</td><th>Téléphone</th><td>${esc(c.tel || '—')}</td></tr>
-    ${V?.paieMode ? `<tr><th>Paiement</th><td colspan="3">${esc(PAIE_MODE_LABEL[V.paieMode] || V.paieMode)}</td></tr>` : ''}</table>
-    <table><thead><tr><th>Type</th><th style="text-align:right">Têtes</th><th style="text-align:right">Poids</th><th style="text-align:right">Prix</th><th style="text-align:right">Montant (F)</th></tr></thead>
+    ${G.paie.length ? `<tr><th>Paiement</th><td colspan="3">${esc(G.paie.join(' / '))}</td></tr>` : ''}</table>
+    <table><thead><tr><th>Désignation</th><th style="text-align:right">Têtes</th><th style="text-align:right">Poids</th><th style="text-align:right">Prix</th><th style="text-align:right">Montant (F)</th></tr></thead>
     <tbody>${lignes.join('')}</tbody>
-    <tfoot>${T.detail ? `<tr><td>Sous-total</td><td style="text-align:right">${nb}</td><td></td><td></td><td style="text-align:right">${F(T.ht)}</td></tr>` : ''}
-    ${T.frais ? `<tr><td colspan="4">Frais de livraison (${esc(ENLEV_LABEL[T.modeEnlev] || '')})</td><td style="text-align:right">${F(T.frais)}</td></tr>` : ''}
-    ${T.tvaApp ? `<tr><td colspan="4">Total HT</td><td style="text-align:right">${F(T.baseHT)}</td></tr><tr><td colspan="4">TVA ${T.taux}%</td><td style="text-align:right">${F(T.tva)}</td></tr>` : ''}
-    <tr><td>${T.tvaApp ? 'TOTAL TTC' : 'TOTAL'}</td><td style="text-align:right">${T.detail ? '' : nb}</td><td></td><td></td><td style="text-align:right">${F(T.ttc)} FCFA</td></tr></tfoot></table>
-    <p style="font-size:11px;color:#555"><strong>Mode d'enlèvement :</strong> ${esc(ENLEV_LABEL[T.modeEnlev] || ENLEV_LABEL.enlevement)}</p>
-    ${(R?.pertesSanit ? `<p style="font-size:11px;color:#555">Pertes sanitaires : ${R.pertesSanit} kg</p>` : '')}
-    ${g.rec.observations ? `<p style="font-size:11px;color:#555"><strong>Observations :</strong> ${esc(g.rec.observations)}</p>` : ''}
+    <tfoot>${G.detail || multi ? `<tr><td>Sous-total</td><td style="text-align:right">${G.nb}</td><td></td><td></td><td style="text-align:right">${F(G.ht)}</td></tr>` : ''}
+    ${G.tvaApp ? `<tr><td colspan="4">Total HT</td><td style="text-align:right">${F(G.baseHT)}</td></tr><tr><td colspan="4">TVA${G.taux != null ? ' ' + G.taux + '%' : ''}</td><td style="text-align:right">${F(G.tva)}</td></tr>` : ''}
+    <tr><td>${G.tvaApp ? 'TOTAL TTC' : 'TOTAL'}</td><td style="text-align:right">${G.detail || multi ? '' : G.nb}</td><td></td><td></td><td style="text-align:right">${F(G.ttc)} FCFA</td></tr></tfoot></table>
+    <p style="font-size:11px;color:#555"><strong>Mode d'enlèvement :</strong> ${esc(G.enlev.join(' / '))}</p>
+    ${pertes ? `<p style="font-size:11px;color:#555">Pertes sanitaires : ${+pertes.toFixed(1)} kg</p>` : ''}
+    ${obs ? `<p style="font-size:11px;color:#555"><strong>Observations :</strong> ${obs}</p>` : ''}
   </div></body></html>`;
+}
+function texteSortieWhatsApp(gs, c, cfg) {
+  const F = n => Math.round(n || 0).toLocaleString('fr-FR');
+  const G = totauxGroupes(gs), multi = gs.length > 1, lignes = [];
+  gs.forEach(g => {
+    const tag = multi ? ' [' + g.lotNom + ']' : '';
+    if (g.R) lignes.push('• 🔪 Abattage' + tag + ' × ' + (g.R.nbTetes || 0) + (g.R.venteAbat === 'unite' ? ' à ' + F(g.R.prixUnite) + ' F/bête' : (g.R.poidsCarcasse ? ' — ' + (+g.R.poidsCarcasse.toFixed(1)) + ' kg carc.' : '')) + ' — ' + F(g.R.recetteTotale) + ' F');
+    if (g.V) lignes.push('• 🐓 Vivant' + tag + ' × ' + (g.V.nbTetes || 0) + (g.V.venteViv === 'unite' ? ' à ' + F(g.V.prixUnite) + ' F/bête' : (g.V.poidsVivant ? ' — ' + g.V.poidsVivant + ' kg vif' : '')) + ' — ' + F(g.V.recetteTotale) + ' F');
+    if (g.T.frais) lignes.push('• 🚚 Livraison' + tag + ' — ' + F(g.T.frais) + ' F');
+  });
+  return '🧾 *FACTURE DE SORTIE*\n' + G.refs.join(' · ') + '\n' + (cfg.nomExploitation || '') + '\n━━━━━━━━━━━━━━━━\n'
+    + 'Bonjour ' + (c.nom || '') + ',\n\n' + (G.lots.length ? 'Lot' + (G.lots.length > 1 ? 's' : '') + ' ' + G.lots.join(', ') + ' — ' : '') + G.dates.join(', ') + '\n' + lignes.join('\n') + '\n\n'
+    + (G.tvaApp ? 'Total HT : ' + F(G.baseHT) + ' F\nTVA' + (G.taux != null ? ' ' + G.taux + '%' : '') + ' : ' + F(G.tva) + ' F\n' : '')
+    + 'Total' + (G.tvaApp ? ' TTC' : '') + ' : *' + F(G.ttc) + ' F*\nEnlèvement : ' + G.enlev.join(' / ')
+    + (G.paie.length ? '\nPaiement : ' + G.paie.join(' / ') : '');
+}
+async function groupeDepuisSortie(id, src) {
+  const g = await trouverSortie(id, src);
+  if (!g) return null;
+  const [clients, cfg] = await Promise.all([getAll(S.CLIENTS), getExploitationSettings()]);
+  return { cfg, c: clients.find(x => x.id === g.rec.clientId) || {}, gs: [groupeSortie(g.rec, g.reforme, g.vivant, window._lot?.nom || '')] };
+}
+function ouvrirFacture(html) {
   const w = window.open('', '_blank', 'width=800,height=750');
-  if (!w) { toast('Autoriser les pop-ups', 'err'); return; }
-  w.document.write(html); w.document.close();
+  if (!w) { toast('Autoriser les pop-ups', 'err'); return false; }
+  w.document.write(html); w.document.close(); return true;
+}
+window.imprimerSortie = async function(id, src) {
+  const d = await groupeDepuisSortie(id, src);
+  if (!d) { toast('Sortie introuvable', 'err'); return; }
+  if (!d.cfg.logoBase64) toast('Logo absent : à importer dans Paramètres → Exploitation', 'warn');
+  ouvrirFacture(factureSortieHtml(d.gs, d.c, d.cfg));
+};
+window.envoyerSortieWhatsApp = async function(id, src) {
+  const d = await groupeDepuisSortie(id, src);
+  if (!d) { toast('Sortie introuvable', 'err'); return; }
+  let tel = d.c.tel;
+  if (!tel) { tel = prompt('Numéro WhatsApp du client (+225…) :'); if (!tel) return; }
+  envoyerWhatsApp(texteSortieWhatsApp(d.gs, d.c, d.cfg), tel);
+};
+
+// ── Facture groupée : toutes les sorties d'un client, lots différents confondus ──
+window._factGroupee = { groupes: [], clients: [], cfg: null };
+window.openFactureGroupee = async function() {
+  const [refs, vivs, lots, clients, cfg] = await Promise.all([getAll(S.REFORME), getAll(S.VENTE_VIVANT), getAll(S.FLOCKS), getAll(S.CLIENTS), getExploitationSettings()]);
+  const lotNom = id => lots.find(l => l.id === id)?.nom || ('Lot ' + id);
+  const map = new Map();
+  const cle = (r, t) => r.ref ? [r.clientId || 0, r.flockId, r.date, r.ref].join('|') : t + r.id;
+  refs.forEach(r => { if (!r.clientId) return; const k = cle(r, 'R'); map.set(k, Object.assign(map.get(k) || { rec: r }, { R: r })); });
+  vivs.forEach(v => { if (!v.clientId) return; const k = cle(v, 'V'); const e = map.get(k) || { rec: v }; e.V = v; map.set(k, e); });
+  const groupes = [...map.values()].map(e => Object.assign(groupeSortie(e.rec, e.R, e.V, lotNom(e.rec.flockId)), { clientId: e.rec.clientId }))
+    .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  window._factGroupee = { groupes, clients, cfg };
+  let ov = document.getElementById('ovFactGroupee');
+  if (!ov) {
+    ov = document.createElement('div'); ov.className = 'overlay'; ov.id = 'ovFactGroupee';
+    ov.innerHTML = '<div class="modal modal-lg"><h3>🧾 Facture groupée — plusieurs lots, un client</h3>'
+      + '<div class="fg"><label>Client</label><select id="fgClient" onchange="renderFactGroupee()"></select></div>'
+      + '<div id="fgListe" style="margin:12px 0"></div>'
+      + '<div id="fgTotal" style="font-weight:800;margin-bottom:10px"></div>'
+      + '<div class="modal-footer"><button class="btn btn-s" onclick="closeOverlay(\'ovFactGroupee\')">Fermer</button>'
+      + '<button class="btn btn-gh" style="color:#25D366" onclick="factGroupeAction(\'wa\')"><i class="fab fa-whatsapp"></i> WhatsApp</button>'
+      + '<button class="btn btn-p" onclick="factGroupeAction(\'print\')"><i class="fas fa-print"></i> Imprimer</button></div></div>';
+    document.body.appendChild(ov);
+  }
+  const ids = [...new Set(groupes.map(g => g.clientId))];
+  document.getElementById('fgClient').innerHTML = '<option value="">— Choisir un client —</option>'
+    + ids.map(i => `<option value="${i}">${esc(clients.find(c => c.id === i)?.nom || ('Client ' + i))}</option>`).join('');
+  renderFactGroupee();
+  openOverlay('ovFactGroupee');
+};
+window.renderFactGroupee = function() {
+  const cid = parseInt(document.getElementById('fgClient').value) || 0;
+  const gs = window._factGroupee.groupes.filter(g => g.clientId === cid);
+  const F = n => Math.round(n || 0).toLocaleString('fr-FR');
+  document.getElementById('fgListe').innerHTML = !cid ? '<div style="color:var(--text3)">Choisissez un client pour lister ses sorties (tous lots).</div>'
+    : (gs.length ? gs.map((g, i) => `<label style="display:flex;gap:10px;align-items:center;padding:8px;border:1px solid var(--border,#e5e7eb);border-radius:8px;margin-bottom:6px;cursor:pointer">
+      <input type="checkbox" class="fgChk" value="${window._factGroupee.groupes.indexOf(g)}" checked onchange="majTotalFactGroupee()">
+      <span style="flex:1"><b>${esc(g.lotNom)}</b> · ${esc(g.date)} · ${esc(g.ref || '—')}<br><small style="color:var(--text3)">${g.R ? '🔪 ' + g.R.nbTetes + ' ' : ''}${g.V ? '🐓 ' + g.V.nbTetes : ''}</small></span>
+      <b>${F(g.T.ttc)} F</b></label>`).join('') : '<div style="color:var(--text3)">Aucune sortie pour ce client.</div>');
+  majTotalFactGroupee();
+};
+function fgSelection() { return [...document.querySelectorAll('#fgListe .fgChk:checked')].map(e => window._factGroupee.groupes[+e.value]); }
+window.majTotalFactGroupee = function() {
+  const gs = fgSelection(), G = totauxGroupes(gs);
+  document.getElementById('fgTotal').textContent = gs.length ? gs.length + ' sortie(s) · ' + G.nb + ' têtes · Total ' + Math.round(G.ttc).toLocaleString('fr-FR') + ' F' + (G.tvaApp ? ' TTC' : '') : '';
+};
+window.factGroupeAction = async function(kind) {
+  const gs = fgSelection();
+  if (!gs.length) { toast('Sélectionnez au moins une sortie', 'err'); return; }
+  const { clients, cfg } = window._factGroupee;
+  const c = clients.find(x => x.id === gs[0].clientId) || {};
+  if (kind === 'print') { ouvrirFacture(factureSortieHtml(gs, c, cfg)); return; }
+  let tel = c.tel;
+  if (!tel) { tel = prompt('Numéro WhatsApp du client (+225…) :'); if (!tel) return; }
+  envoyerWhatsApp(texteSortieWhatsApp(gs, c, cfg), tel);
 };
 
 async function fillPanneEquipSelect(selectedId) {
