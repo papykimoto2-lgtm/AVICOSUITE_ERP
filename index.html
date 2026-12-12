@@ -15918,7 +15918,8 @@ async function renderLotReforme(lot, kpi, el) {
       <td style="font-size:11px;color:var(--text3);max-width:120px">${esc(s.observations||'—')}</td>
       <td>
         <button class="btn btn-xs btn-gh" onclick="editSortie(${s.id},'${s._src}')" title="Modifier"><i class="fas fa-pen"></i></button>
-        <button class="btn btn-xs btn-gh" onclick="imprimerSortie(${s.id},'${s._src}')" title="Imprimer"><i class="fas fa-print"></i></button>
+        <button class="btn btn-xs btn-gh" onclick="imprimerSortie(${s.id},'${s._src}')" title="Imprimer la facture"><i class="fas fa-print"></i></button>
+        <button class="btn btn-xs btn-gh" style="color:#25D366" onclick="envoyerSortieWhatsApp(${s.id},'${s._src}')" title="Envoyer par WhatsApp"><i class="fab fa-whatsapp"></i></button>
         <button class="btn-del" onclick="delSortie(${s.id},'${s._src}')" title="Supprimer"><i class="fas fa-trash"></i></button>
       </td>
     </tr>`;
@@ -16387,6 +16388,26 @@ window.editSortie = async function(id, src) {
 };
 
 // Impression : bon de sortie (abattage et/ou vente vivante) du lot
+// Envoi de la facture de sortie par WhatsApp (numéro du client, sinon saisie)
+window.envoyerSortieWhatsApp = async function(id, src) {
+  const g = await trouverSortie(id, src);
+  if (!g) { toast('Sortie introuvable', 'err'); return; }
+  const [clients, cfg] = await Promise.all([getAll(S.CLIENTS), getExploitationSettings()]);
+  const lot = window._lot || {};
+  const c = clients.find(x => x.id === g.rec.clientId) || {};
+  const R = g.reforme, V = g.vivant, F = n => Math.round(n || 0).toLocaleString('fr-FR');
+  const lignes = [];
+  if (R) lignes.push('• 🔪 Abattage × ' + (R.nbTetes || 0) + (R.venteAbat === 'unite' ? ' à ' + F(R.prixUnite) + ' F/bête' : (R.poidsCarcasse ? ' — ' + (+R.poidsCarcasse.toFixed(1)) + ' kg carc.' : '')) + ' — ' + F(R.recetteTotale) + ' F');
+  if (V) lignes.push('• 🐓 Vivant × ' + (V.nbTetes || 0) + (V.venteViv === 'unite' ? ' à ' + F(V.prixUnite) + ' F/bête' : (V.poidsVivant ? ' — ' + V.poidsVivant + ' kg vif' : '')) + ' — ' + F(V.recetteTotale) + ' F');
+  const total = (R?.recetteTotale || 0) + (V?.recetteTotale || 0);
+  const texte = '🧾 *FACTURE DE SORTIE*\n' + (g.rec.ref || '') + '\n' + (cfg.nomExploitation || '') + '\n━━━━━━━━━━━━━━━━\n'
+    + 'Bonjour ' + (c.nom || '') + ',\n\nLot ' + (lot.nom || '') + ' — ' + (g.rec.date || '') + '\n' + lignes.join('\n') + '\n\n'
+    + 'Total : *' + F(total) + ' F*';
+  let tel = c.tel;
+  if (!tel) { tel = prompt('Numéro WhatsApp du client (+225…) :'); if (!tel) return; }
+  envoyerWhatsApp(texte, tel);
+};
+
 window.imprimerSortie = async function(id, src) {
   const g = await trouverSortie(id, src);
   if (!g) { toast('Sortie introuvable', 'err'); return; }
@@ -16418,9 +16439,10 @@ window.imprimerSortie = async function(id, src) {
   </style></head><body>
   <div class="preview-bar"><span>📄 Aperçu avant impression</span><button onclick="window.print()">🖨️ Imprimer</button></div>
   <div class="doc">
-    <div class="hdr">${buildEmetteurHeader(cfg)}<div style="text-align:right"><div class="doc-type">BON DE SORTIE</div><div style="font-size:11px;color:#888">${esc(g.rec.ref || '')}</div></div></div>
+    <div class="hdr">${buildEmetteurHeader(cfg)}<div style="text-align:right"><div class="doc-type">FACTURE DE SORTIE</div><div style="font-size:11px;color:#888">${esc(g.rec.ref || '')}</div></div></div>
     <table><tr><th>Lot</th><td>${esc(lot.nom || '')}</td><th>Date</th><td>${esc(g.rec.date || '—')}</td></tr>
-    <tr><th>Client</th><td>${esc(c.nom || '—')}</td><th>Téléphone</th><td>${esc(c.tel || '—')}</td></tr></table>
+    <tr><th>Client</th><td>${esc(c.nom || '—')}</td><th>Téléphone</th><td>${esc(c.tel || '—')}</td></tr>
+    ${V?.paieMode ? `<tr><th>Paiement</th><td colspan="3">${esc(PAIE_MODE_LABEL[V.paieMode] || V.paieMode)}</td></tr>` : ''}</table>
     <table><thead><tr><th>Type</th><th style="text-align:right">Têtes</th><th style="text-align:right">Poids</th><th style="text-align:right">Prix</th><th style="text-align:right">Montant (F)</th></tr></thead>
     <tbody>${lignes.join('')}</tbody>
     <tfoot><tr><td>TOTAL</td><td style="text-align:right">${nb}</td><td></td><td></td><td style="text-align:right">${F(total)} FCFA</td></tr></tfoot></table>
