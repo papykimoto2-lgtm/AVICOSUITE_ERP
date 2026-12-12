@@ -2193,7 +2193,12 @@ h1,h2,h3,.modal h3,.page-header-title,.lot-title,.app-logo h1{font-family:var(--
     <div class="form-grid">
       <div class="fg" id="reformeNbTetesVivantRow" style="display:none"><label>Nb têtes vendues vivantes *</label><input id="reformeNbTetesVivant" type="number" placeholder="0" min="0" oninput="calcReforme()"></div>
       <div class="fg"><label>Poids total pesé (kg) *</label><input id="reformePoidsVivant" type="number" step="0.5" placeholder="0" oninput="calcReforme()"></div>
-      <div class="fg"><label>Prix vente (FCFA/kg) *</label><input id="reformePrixVivant" type="number" placeholder="0" oninput="calcReforme()"></div>
+      <div class="fg"><label>Mode de vente</label><select id="reformeVenteViv" onchange="calcReforme()">
+        <option value="kg">Au poids (kg)</option>
+        <option value="unite">À l'unité (par bête)</option>
+      </select></div>
+      <div class="fg" id="reformePrixVivantRow"><label>Prix vente (FCFA/kg) *</label><input id="reformePrixVivant" type="number" min="0" placeholder="0" oninput="calcReforme()"></div>
+      <div class="fg" id="reformePrixUniteVivRow" style="display:none"><label>Prix de vente par bête (FCFA) *</label><input id="reformePrixUniteViv" type="number" min="0" placeholder="0" oninput="calcReforme()"></div>
       <div class="fg"><label>Poids moyen par tête (g)</label><input id="reformePoidsMoyen" type="number" step="1" placeholder="0 (auto)" readonly style="background:#f0fdf4;font-weight:700"></div>
       <div class="fg"><label>Mode de paiement</label><select id="reformePaieMode">
         <option value="especes">Espèces</option>
@@ -15621,6 +15626,8 @@ window.openReformeModal = async function(flockId, flockType) {
   document.getElementById('reformeVenteAbat').value = 'kg';
   document.getElementById('reformePoidsVivant').value = '';
   document.getElementById('reformePrixVivant').value = '';
+  document.getElementById('reformePrixUniteViv').value = '';
+  document.getElementById('reformeVenteViv').value = 'kg';
   document.getElementById('reformePoidsMoyen').value = '';
   document.getElementById('reformePertesSanit').value = '';
   document.getElementById('reformeObs').value = '';
@@ -15663,8 +15670,18 @@ window.recetteAbattage = function(venteAbat, poidsCarcasse, prixCarcasse, nbTete
   return venteAbat === 'unite' ? nbTetes * prixUnite : poidsCarcasse * prixCarcasse;
 };
 
+// Recette vente vivante : au poids ou à l'unité (nb bêtes × prix/bête)
+window.recetteVivant = function(venteViv, poids, prixKg, nbTetes, prixUnite) {
+  return venteViv === 'unite' ? nbTetes * prixUnite : poids * prixKg;
+};
+
 window.calcReforme = function() {
   const mode = document.getElementById('reformeMode').value;
+  const venteViv = document.getElementById('reformeVenteViv').value;
+  const uniteViv = venteViv === 'unite';
+  document.getElementById('reformePrixVivantRow').style.display = uniteViv ? 'none' : '';
+  document.getElementById('reformePrixUniteVivRow').style.display = uniteViv ? '' : 'none';
+  const prixUniteViv = parseFloat(document.getElementById('reformePrixUniteViv').value) || 0;
   const venteAbat = document.getElementById('reformeVenteAbat').value;
   const unite = venteAbat === 'unite';
   document.getElementById('reformePrixCarcasseRow').style.display = unite ? 'none' : '';
@@ -15690,9 +15707,10 @@ window.calcReforme = function() {
 
   const recAbat = recetteAbattage(venteAbat, carcasse, prixCarcasse, mode === 'mixte' ? nbTetesAbat : nbTetes, prixUnite);
   let recette = 0;
+  const recViv = recetteVivant(venteViv, poidsVivant, prixVivant, nbTetesVivantPourMoyen, prixUniteViv);
   if (mode === 'abattage') recette = recAbat;
-  else if (mode === 'vivant') recette = poidsVivant * prixVivant;
-  else recette = recAbat + (poidsVivant * prixVivant);
+  else if (mode === 'vivant') recette = recViv;
+  else recette = recAbat + recViv;
 
   const restants = Math.max(0, (kpi?.vivants || 0) - nbTetes);
 
@@ -15743,27 +15761,34 @@ window.saveReforme = async function() {
   const poidsVivant = parseFloat(document.getElementById('reformePoidsVivant').value) || 0;
   const prixVivant = parseFloat(document.getElementById('reformePrixVivant').value) || 0;
   const paieMode = document.getElementById('reformePaieMode').value;
+  const venteViv = document.getElementById('reformeVenteViv').value === 'unite' ? 'unite' : 'kg';
+  const prixUniteViv = parseFloat(document.getElementById('reformePrixUniteViv').value) || 0;
+  const recetteViv = recetteVivant(venteViv, poidsVivant, prixVivant, nbTetesVivant, prixUniteViv);
+  // Prix/kg effectif (vente à l'unité) pour les statistiques aval
+  const prixVivantEff = venteViv === 'unite' ? (poidsVivant > 0 ? Math.round(recetteViv / poidsVivant) : 0) : prixVivant;
 
   let recetteTotale = 0;
   if (mode === 'abattage') recetteTotale = recetteAbat;
-  else if (mode === 'vivant') recetteTotale = poidsVivant * prixVivant;
-  else recetteTotale = recetteAbat + (poidsVivant * prixVivant);
+  else if (mode === 'vivant') recetteTotale = recetteViv;
+  else recetteTotale = recetteAbat + recetteViv;
 
+  if ((mode === 'vivant' || mode === 'mixte') && venteViv === 'unite' && prixUniteViv <= 0) { toast('Prix par bête requis (vente vivante)', 'err'); return; }
   if ((mode === 'abattage' || mode === 'mixte') && venteAbat === 'unite' && prixUnite <= 0) { toast('Prix par bête requis', 'err'); return; }
 
   if (mode === 'vivant' || mode === 'mixte') {
     // Enregistrer vente vivante
     await addRec(S.VENTE_VIVANT, {
       flockId, date, ref, clientId, nbTetes: nbTetesVivant,
-      poidsVivant, prixVivant, recetteTotale: poidsVivant * prixVivant,
+      poidsVivant, prixVivant: prixVivantEff, recetteTotale: recetteViv,
+      venteViv, prixUnite: venteViv === 'unite' ? prixUniteViv : 0,
       paieMode, observations: obs, ts: Date.now()
     });
     // Trésorerie auto
-    if (poidsVivant * prixVivant > 0) {
+    if (recetteViv > 0) {
       await addRec(S.TRESORERIE, {
         type: 'entree', date, categorie: 'vente',
-        libelle: `Vente vivante lot ${window._lot?.nom||flockId}`,
-        ref, montant: poidsVivant * prixVivant, ts: Date.now()
+        libelle: `Vente vivante lot ${window._lot?.nom||flockId}` + (venteViv === 'unite' ? ` (${nbTetesVivant} bêtes à l'unité)` : ''),
+        ref, montant: recetteViv, ts: Date.now()
       });
     }
   }
