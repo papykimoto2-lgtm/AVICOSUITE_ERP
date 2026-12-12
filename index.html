@@ -5999,6 +5999,8 @@ async function renderLotSaisie(lot,kpi,el){
         <div class="fg"><label>Date</label><input type="date" id="aDate" value="${today}"></div>
         <div class="fg"><label>Poids viande (kg)</label><input type="number" id="aPoids" placeholder="0" step="0.5"></div>
         <div class="fg"><label>Nb animaux</label><input type="number" id="aNb" value="${kpi.vivants}"></div>
+        <div class="fg"><label>Mode de vente</label><select id="aVente" onchange="document.getElementById('aPrixLbl').textContent=this.value==='unite'?'Prix par bête (FCFA)':'Prix carcasse (FCFA/kg)'"><option value="kg">Au kg (carcasse)</option><option value="unite">À l'unité (par bête)</option></select></div>
+        <div class="fg"><label id="aPrixLbl">Prix carcasse (FCFA/kg)</label><input type="number" id="aPrix" min="0" placeholder="0"></div>
       </div>
       <div class="form-actions"><button class="btn btn-r" onclick="saveAbattage()"><i class="fas fa-cut"></i> Enregistrer l'abattage</button></div>
     </div></div>`;
@@ -6164,7 +6166,14 @@ window.saveAbattage=async()=>{
   const kg=parseFloat(document.getElementById('aPoids').value)||0;
   const nb=parseInt(document.getElementById('aNb').value)||0;
   if(!date||kg<=0){toast('Date et poids requis','err');return;}
-  await addRec(S.SLAUGHTER,{flockId:lot.id,date,meatKg:kg,nbAnimaux:nb,operatorId:getSjResponsableId()});
+  const vente=document.getElementById('aVente').value==='unite'?'unite':'kg';
+  const prix=parseFloat(document.getElementById('aPrix').value)||0;
+  if(vente==='unite'&&(prix<=0||nb<1)){toast('Prix par bête et nb animaux requis','err');return;}
+  const recette=Math.round(vente==='unite'?nb*prix:kg*prix);
+  const prixKg=vente==='unite'?Math.round(recette/kg):prix;
+  await addRec(S.SLAUGHTER,{flockId:lot.id,date,meatKg:kg,nbAnimaux:nb,operatorId:getSjResponsableId(),venteAbat:vente,prixUnite:vente==='unite'?prix:0,prixKg,recette});
+  if(recette>0) await addRec(S.TRESORERIE,{type:'entree',date,categorie:'vente',
+    libelle:`Abattage lot ${lot.nom||lot.id}`+(vente==='unite'?` (${nb} bêtes à l'unité)`:''),ref:'AUTO',montant:recette,ts:Date.now()});
   // Entrée stock viande — cohérence avec le flux Réforme (S.MVTS)
   const deps=await getAll(S.DEPOTS);
   const depotViande=deps.find(d=>d.type==='viande')||deps[0];
@@ -6178,7 +6187,7 @@ window.saveAbattage=async()=>{
       pViande={id:newId};
     }
     await regMvt({cadre:'abattage',type:'entree',produitId:pViande.id,depotSrcId:null,depotDestId:depotViande.id,
-      quantite:kg,unite:'kg',prixUnit:pViande.prix||0,fournId:null,ref:'AUTO',
+      quantite:kg,unite:'kg',prixUnit:prixKg||pViande.prix||0,fournId:null,ref:'AUTO',
       motif:`Abattage lot ${lot.nom||lot.id}`,date,ts:Date.now()});
   }
   toast(`✓ Abattage — ${kg}kg (stock mis à jour)`);await refreshLot();
