@@ -2243,6 +2243,20 @@ h1,h2,h3,.modal h3,.page-header-title,.lot-title,.app-logo h1{font-family:var(--
     </div>
   </div>
 
+  <div style="background:#f8fafc;border:1.5px solid var(--border,#e5e7eb);border-radius:12px;padding:14px;margin-bottom:12px">
+    <div style="font-weight:700;font-size:12px;margin-bottom:10px">🧾 Facturation &amp; livraison</div>
+    <div class="form-grid">
+      <div class="fg"><label>TVA sur la facture</label><label style="display:flex;align-items:center;gap:8px;font-weight:600;cursor:pointer"><input type="checkbox" id="reformeTva" onchange="document.getElementById('reformeTauxTvaRow').style.display=this.checked?'':'none';calcReforme()"> Appliquer la TVA</label></div>
+      <div class="fg" id="reformeTauxTvaRow" style="display:none"><label>Taux TVA (%)</label><input id="reformeTauxTva" type="number" min="0" max="50" step="0.5" value="18" oninput="calcReforme()"></div>
+      <div class="fg"><label>Mode d'enlèvement</label><select id="reformeEnlev" onchange="document.getElementById('reformeFraisLivRow').style.display=this.value==='enlevement'?'none':'';if(this.value==='enlevement')document.getElementById('reformeFraisLiv').value='';calcReforme()">
+        <option value="enlevement">Enlèvement par le client</option>
+        <option value="livraison_ferme">Livraison par la ferme</option>
+        <option value="transporteur">Transporteur / tiers</option>
+      </select></div>
+      <div class="fg" id="reformeFraisLivRow" style="display:none"><label>Frais de livraison (FCFA)</label><input id="reformeFraisLiv" type="number" min="0" placeholder="0" oninput="calcReforme()"></div>
+    </div>
+  </div>
+
   <div class="form-grid">
     <div class="fg fg-full"><label>Observations / Certificat sanitaire</label><textarea id="reformeObs" placeholder="Observations, numéro de certificat sanitaire, conditions de vente…" rows="2"></textarea></div>
   </div>
@@ -16046,6 +16060,12 @@ window.openReformeModal = async function(flockId, flockType) {
   document.getElementById('reformeId').value = '';
   window._editSortie = null;
   { const n = document.getElementById('reformeClientNouveau'); if (n) n.value = ''; }
+  { const cfg0 = await getExploitationSettings();
+    const sv = (i, v) => { const e = document.getElementById(i); if (e) e.value = v; };
+    document.getElementById('reformeTva').checked = false;
+    document.getElementById('reformeTauxTvaRow').style.display = 'none';
+    sv('reformeTauxTva', cfg0.tauxTva ?? 18); sv('reformeEnlev', 'enlevement'); sv('reformeFraisLiv', '');
+    document.getElementById('reformeFraisLivRow').style.display = 'none'; }
   document.getElementById('reformeFlockId').value = flockId;
   document.getElementById('reformeFlockType').value = flockType;
   document.getElementById('mReformeTitle').textContent = flockType === 'layer'
@@ -16213,6 +16233,11 @@ window.saveReforme = async function() {
   const poidsVivant = parseFloat(document.getElementById('reformePoidsVivant').value) || 0;
   const prixVivant = parseFloat(document.getElementById('reformePrixVivant').value) || 0;
   const paieMode = document.getElementById('reformePaieMode').value;
+  const tvaApp = !!document.getElementById('reformeTva').checked;
+  const tauxTva = tvaApp ? Math.max(0, Math.min(50, parseFloat(document.getElementById('reformeTauxTva').value) || 0)) : 0;
+  const modeEnlev = ['livraison_ferme', 'transporteur'].includes(document.getElementById('reformeEnlev').value) ? document.getElementById('reformeEnlev').value : 'enlevement';
+  const fraisLivraison = modeEnlev === 'enlevement' ? 0 : Math.max(0, parseFloat(document.getElementById('reformeFraisLiv').value) || 0);
+  const facto = { tvaApp, tauxTva, modeEnlev, fraisLivraison };
   const venteViv = document.getElementById('reformeVenteViv').value === 'unite' ? 'unite' : 'kg';
   const prixUniteViv = parseFloat(document.getElementById('reformePrixUniteViv').value) || 0;
   const recetteViv = recetteVivant(venteViv, poidsVivant, prixVivant, nbTetesVivant, prixUniteViv);
@@ -16246,7 +16271,7 @@ window.saveReforme = async function() {
       flockId, date, ref, clientId, nbTetes: nbTetesVivant,
       poidsVivant, prixVivant: prixVivantEff, recetteTotale: recetteViv,
       venteViv, prixUnite: venteViv === 'unite' ? prixUniteViv : 0,
-      paieMode, observations: obs, ts: Date.now()
+      paieMode, ...facto, observations: obs, ts: Date.now()
     });
     // Trésorerie auto
     if (recetteViv > 0) {
@@ -16264,7 +16289,7 @@ window.saveReforme = async function() {
       flockId, date, ref, clientId, nbTetes: nbTetesAbat,
       mode, poidsVif, rendCarcasse: rendement, poidsCarcasse, prixCarcasse: prixKgEff,
       venteAbat, prixUnite: venteAbat === 'unite' ? prixUnite : 0,
-      pertesSanit, recetteTotale: recetteAbat, observations: obs, ts: Date.now()
+      pertesSanit, recetteTotale: recetteAbat, ...facto, observations: obs, ts: Date.now()
     });
     // Aussi dans SLAUGHTER pour compatibilité (viaReforme=true : exclu du décompte
     // direct pour éviter le double comptage avec sortiesReforme, cf. computeKPIs/computeFinanceGlobale)
@@ -16384,10 +16409,25 @@ window.editSortie = async function(id, src) {
     if (mode === 'mixte') set('reformeNbTetesVivant', V.nbTetes);
   }
   if (mode !== 'mixte') set('reformeNbTetes', nbOld);
+  { const F0 = R || V;
+    document.getElementById('reformeTva').checked = !!F0.tvaApp;
+    document.getElementById('reformeTauxTvaRow').style.display = F0.tvaApp ? '' : 'none';
+    if (F0.tvaApp) set('reformeTauxTva', F0.tauxTva);
+    set('reformeEnlev', F0.modeEnlev || 'enlevement'); set('reformeFraisLiv', F0.fraisLivraison || '');
+    document.getElementById('reformeFraisLivRow').style.display = (F0.modeEnlev && F0.modeEnlev !== 'enlevement') ? '' : 'none'; }
   setReformeMode(mode);
 };
 
 // Impression : bon de sortie (abattage et/ou vente vivante) du lot
+const ENLEV_LABEL = { enlevement: 'Enlèvement par le client', livraison_ferme: 'Livraison par la ferme', transporteur: 'Transporteur / tiers' };
+// Totaux facture de sortie : sous-total + livraison (taxable) + TVA optionnelle
+function factureSortieTotaux(R, V) {
+  const F0 = R || V || {};
+  const ht = (R?.recetteTotale || 0) + (V?.recetteTotale || 0);
+  const frais = F0.fraisLivraison || 0, tvaApp = !!F0.tvaApp, taux = tvaApp ? (F0.tauxTva || 0) : 0;
+  const baseHT = ht + frais, tva = tvaApp ? Math.round(baseHT * taux / 100) : 0;
+  return { ht, frais, tvaApp, taux, baseHT, tva, ttc: baseHT + tva, modeEnlev: F0.modeEnlev || 'enlevement', detail: !!(frais || tvaApp) };
+}
 // Envoi de la facture de sortie par WhatsApp (numéro du client, sinon saisie)
 window.envoyerSortieWhatsApp = async function(id, src) {
   const g = await trouverSortie(id, src);
@@ -16399,10 +16439,12 @@ window.envoyerSortieWhatsApp = async function(id, src) {
   const lignes = [];
   if (R) lignes.push('• 🔪 Abattage × ' + (R.nbTetes || 0) + (R.venteAbat === 'unite' ? ' à ' + F(R.prixUnite) + ' F/bête' : (R.poidsCarcasse ? ' — ' + (+R.poidsCarcasse.toFixed(1)) + ' kg carc.' : '')) + ' — ' + F(R.recetteTotale) + ' F');
   if (V) lignes.push('• 🐓 Vivant × ' + (V.nbTetes || 0) + (V.venteViv === 'unite' ? ' à ' + F(V.prixUnite) + ' F/bête' : (V.poidsVivant ? ' — ' + V.poidsVivant + ' kg vif' : '')) + ' — ' + F(V.recetteTotale) + ' F');
-  const total = (R?.recetteTotale || 0) + (V?.recetteTotale || 0);
+  const T = factureSortieTotaux(R, V);
   const texte = '🧾 *FACTURE DE SORTIE*\n' + (g.rec.ref || '') + '\n' + (cfg.nomExploitation || '') + '\n━━━━━━━━━━━━━━━━\n'
     + 'Bonjour ' + (c.nom || '') + ',\n\nLot ' + (lot.nom || '') + ' — ' + (g.rec.date || '') + '\n' + lignes.join('\n') + '\n\n'
-    + 'Total : *' + F(total) + ' F*';
+    + (T.frais ? 'Livraison (' + (ENLEV_LABEL[T.modeEnlev] || '') + ') : ' + F(T.frais) + ' F\n' : '')
+    + (T.tvaApp ? 'Total HT : ' + F(T.baseHT) + ' F\nTVA ' + T.taux + '% : ' + F(T.tva) + ' F\n' : '')
+    + (T.detail ? '' : '\n') + 'Total' + (T.tvaApp ? ' TTC' : '') + ' : *' + F(T.ttc) + ' F*\nEnlèvement : ' + (ENLEV_LABEL[T.modeEnlev] || ENLEV_LABEL.enlevement);
   let tel = c.tel;
   if (!tel) { tel = prompt('Numéro WhatsApp du client (+225…) :'); if (!tel) return; }
   envoyerWhatsApp(texte, tel);
@@ -16425,6 +16467,7 @@ window.imprimerSortie = async function(id, src) {
     lignes.push(`<tr><td>🐓 Vente vivante</td><td style="text-align:right">${V.nbTetes || 0}</td><td style="text-align:right">${V.poidsVivant ? V.poidsVivant + ' kg vif' : '—'}</td><td style="text-align:right">${u ? F(V.prixUnite) + ' F/bête' : (V.prixVivant ? F(V.prixVivant) + ' F/kg vif' : '—')}</td><td style="text-align:right;font-weight:700">${F(V.recetteTotale)}</td></tr>`);
   }
   const nb = (R?.nbTetes || 0) + (V?.nbTetes || 0), total = (R?.recetteTotale || 0) + (V?.recetteTotale || 0);
+  const T = factureSortieTotaux(R, V);
   const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(g.rec.ref || 'Sortie')}</title><style>
     body{font-family:Arial,sans-serif;font-size:12px;color:#222;margin:0;padding:20px}
     .doc{max-width:700px;margin:0 auto}
@@ -16445,7 +16488,11 @@ window.imprimerSortie = async function(id, src) {
     ${V?.paieMode ? `<tr><th>Paiement</th><td colspan="3">${esc(PAIE_MODE_LABEL[V.paieMode] || V.paieMode)}</td></tr>` : ''}</table>
     <table><thead><tr><th>Type</th><th style="text-align:right">Têtes</th><th style="text-align:right">Poids</th><th style="text-align:right">Prix</th><th style="text-align:right">Montant (F)</th></tr></thead>
     <tbody>${lignes.join('')}</tbody>
-    <tfoot><tr><td>TOTAL</td><td style="text-align:right">${nb}</td><td></td><td></td><td style="text-align:right">${F(total)} FCFA</td></tr></tfoot></table>
+    <tfoot>${T.detail ? `<tr><td>Sous-total</td><td style="text-align:right">${nb}</td><td></td><td></td><td style="text-align:right">${F(T.ht)}</td></tr>` : ''}
+    ${T.frais ? `<tr><td colspan="4">Frais de livraison (${esc(ENLEV_LABEL[T.modeEnlev] || '')})</td><td style="text-align:right">${F(T.frais)}</td></tr>` : ''}
+    ${T.tvaApp ? `<tr><td colspan="4">Total HT</td><td style="text-align:right">${F(T.baseHT)}</td></tr><tr><td colspan="4">TVA ${T.taux}%</td><td style="text-align:right">${F(T.tva)}</td></tr>` : ''}
+    <tr><td>${T.tvaApp ? 'TOTAL TTC' : 'TOTAL'}</td><td style="text-align:right">${T.detail ? '' : nb}</td><td></td><td></td><td style="text-align:right">${F(T.ttc)} FCFA</td></tr></tfoot></table>
+    <p style="font-size:11px;color:#555"><strong>Mode d'enlèvement :</strong> ${esc(ENLEV_LABEL[T.modeEnlev] || ENLEV_LABEL.enlevement)}</p>
     ${(R?.pertesSanit ? `<p style="font-size:11px;color:#555">Pertes sanitaires : ${R.pertesSanit} kg</p>` : '')}
     ${g.rec.observations ? `<p style="font-size:11px;color:#555"><strong>Observations :</strong> ${esc(g.rec.observations)}</p>` : ''}
   </div></body></html>`;
