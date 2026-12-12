@@ -9839,7 +9839,22 @@ function renderResaStockHint(p){
   const calTxt = cal ? `Calibre ${esc(CALIBRE_TARIFS[cal]?.label||cal)} — ` : '';
   return `${calTxt}<span style="color:${alerte?'var(--red)':'inherit'}">Stock dispo : ${stock} ${esc(p.unite||'')}</span>`;
 }
-window.addResaLine = async function(presetProdId,presetQte,presetPrix){
+// Vente à la pièce (par bête) : proposée pour les produits au kg. Qté = poids (kg),
+// total = nb pièces × prix/pièce, PU = prix/kg équivalent (conversion en commande inchangée).
+function resaLineTotal(l){ return l.piece ? (l.nbPieces||0)*(l.prixPiece||0) : (l.qte||0)*(l.prixUnit||0); }
+function resaPieceHtml(idx,l,unite){
+  const show=String(unite||'').toLowerCase()==='kg'||(l&&l.piece);
+  const inp='border:1.5px solid var(--border);border-radius:6px;padding:4px;font-size:11px;width:100%';
+  return `<div id="resaPcBox${idx}" style="${show?'':'display:none;'}margin-top:4px"><label style="font-size:10px;cursor:pointer;color:var(--text2)"><input type="checkbox" ${l&&l.piece?'checked':''} onchange="resaUpd(${idx},'pc',this)"> Vendu à la pièce (par bête)</label><div id="resaPcIn${idx}" style="display:${l&&l.piece?'flex':'none'};gap:4px;margin-top:3px"><input id="resaNb${idx}" type="number" min="0" placeholder="Nb pièces" value="${(l&&l.nbPieces)||''}" onchange="resaUpd(${idx},'nb',this)" style="${inp}"><input id="resaPP${idx}" type="number" min="0" placeholder="Prix/pièce F" value="${(l&&l.prixPiece)||''}" onchange="resaUpd(${idx},'pp',this)" style="${inp}"></div></div>`;
+}
+function resaRefreshTotals(i){
+  const L=resaLines[i];
+  if(L.piece){ L.prixUnit=L.qte>0?resaLineTotal(L)/L.qte:0; const pe=document.getElementById('resaP'+i); if(pe) pe.value=Math.round(L.prixUnit); }
+  const te=document.getElementById('resaT'+i); if(te) te.textContent=Math.round(resaLineTotal(L)).toLocaleString()+' F';
+  const grand=resaLines.reduce((a,l)=>a+(l.removed?0:resaLineTotal(l)),0);
+  document.getElementById('resaTotalDiv').textContent='Total estimé : '+Math.round(grand).toLocaleString()+' FCFA';
+}
+window.addResaLine = async function(presetProdId,presetQte,presetPrix,presetLine){
   const allProds = await getAll(S.PRODUITS);
   // Une réservation porte sur des produits finis vendables (œufs conditionnés, volailles) —
   // même filtre que les commandes.
@@ -9850,31 +9865,47 @@ window.addResaLine = async function(presetProdId,presetQte,presetPrix){
   const qte = presetQte!=null?presetQte:0;
   const prix = presetPrix!=null?presetPrix:(defProd?.prix||0);
   // Le calibre n'est plus saisi séparément : il est dérivé du produit choisi (voir plus haut).
-  resaLines.push({produitId:defProd?.id,qte,prixUnit:prix,calibre:calibreFromProduit(defProd)});
+  const pl=presetLine&&presetLine.modeVente==='piece'?{piece:true,nbPieces:presetLine.nbPieces||0,prixPiece:presetLine.prixPiece||0}:{piece:false,nbPieces:0,prixPiece:0};
+  resaLines.push({produitId:defProd?.id,qte,prixUnit:prix,calibre:calibreFromProduit(defProd),...pl});
   const div=document.createElement('div');div.id='resaL'+idx;div.style.cssText='display:grid;grid-template-columns:2.3fr 1fr 1fr 1fr auto;gap:6px;align-items:start;padding:7px 0;border-bottom:1px solid var(--border)';
-  const prodOpts = prodsList.map(p=>`<option value="${p.id}" data-px="${p.prix||0}" ${p.id===defProd?.id?'selected':''}>${esc(libelleProduitAvecCalibre(p))}</option>`).join('');
-  div.innerHTML=`<div><select onchange="resaUpd(${idx},'p',this)" style="border:1.5px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12px;font-family:inherit;width:100%">${prodOpts}</select><div id="resaHint${idx}" style="font-size:10px;color:var(--text3);margin-top:3px">${renderResaStockHint(defProd)}</div></div><input type="number" placeholder="Qté" value="${qte||''}" onchange="resaUpd(${idx},'q',this)" style="border:1.5px solid var(--border);border-radius:6px;padding:6px;font-size:12px"><input type="number" placeholder="Prix estimé" onchange="resaUpd(${idx},'px',this)" value="${prix}" style="border:1.5px solid var(--border);border-radius:6px;padding:6px;font-size:12px"><div id="resaT${idx}" style="font-weight:700;font-size:12px;color:var(--g2)">${Math.round(qte*prix).toLocaleString()} F</div><button onclick="rmResaLine(${idx})" style="background:var(--red-bg);color:var(--red);border:none;border-radius:6px;padding:5px 8px;cursor:pointer"><i class="fas fa-times"></i></button>`;
+  const prodOpts = prodsList.map(p=>`<option value="${p.id}" data-px="${p.prix||0}" data-u="${esc(p.unite||'')}" ${p.id===defProd?.id?'selected':''}>${esc(libelleProduitAvecCalibre(p))}</option>`).join('');
+  div.innerHTML=`<div><select onchange="resaUpd(${idx},'p',this)" style="border:1.5px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12px;font-family:inherit;width:100%">${prodOpts}</select><div id="resaHint${idx}" style="font-size:10px;color:var(--text3);margin-top:3px">${renderResaStockHint(defProd)}</div>${resaPieceHtml(idx,pl.piece?pl:null,defProd?.unite)}</div><input id="resaQ${idx}" type="number" placeholder="Qté" value="${qte||''}" onchange="resaUpd(${idx},'q',this)" style="border:1.5px solid var(--border);border-radius:6px;padding:6px;font-size:12px"><input id="resaP${idx}" type="number" placeholder="Prix estimé" onchange="resaUpd(${idx},'px',this)" value="${prix}" ${pl.piece?'readonly':''} style="border:1.5px solid var(--border);border-radius:6px;padding:6px;font-size:12px;${pl.piece?'background:#f0fdf4':''}"><div id="resaT${idx}" style="font-weight:700;font-size:12px;color:var(--g2)">${Math.round(pl.piece?pl.nbPieces*pl.prixPiece:qte*prix).toLocaleString()} F</div><button onclick="rmResaLine(${idx})" style="background:var(--red-bg);color:var(--red);border:none;border-radius:6px;padding:5px 8px;cursor:pointer"><i class="fas fa-times"></i></button>`;
   document.getElementById('resaLinesDiv').appendChild(div);
-  const grand=resaLines.reduce((a,l)=>a+(l.removed?0:l.qte*(l.prixUnit||0)),0);
+  const grand=resaLines.reduce((a,l)=>a+(l.removed?0:resaLineTotal(l)),0);
   document.getElementById('resaTotalDiv').textContent='Total estimé : '+Math.round(grand).toLocaleString()+' FCFA';
 };
 window.resaUpd = function(i,f,el){
+  const L=resaLines[i];
   if(f==='p'){
     const o=el.options[el.selectedIndex];
-    resaLines[i].produitId=parseInt(el.value);
-    resaLines[i].prixUnit=parseFloat(o.dataset.px)||0;
-    const pi=document.getElementById('resaL'+i)?.querySelectorAll('input')[1];if(pi) pi.value=resaLines[i].prixUnit;
+    L.produitId=parseInt(el.value);
+    L.prixUnit=parseFloat(o.dataset.px)||0;
+    L.piece=false;L.nbPieces=0;L.prixPiece=0;
+    const pi=document.getElementById('resaP'+i);if(pi){pi.value=L.prixUnit;pi.readOnly=false;pi.style.background='';}
+    const box=document.getElementById('resaPcBox'+i);
+    if(box){
+      box.style.display=String(o.dataset.u||'').toLowerCase()==='kg'?'':'none';
+      const cb=box.querySelector('input[type=checkbox]');if(cb) cb.checked=false;
+      const pin=document.getElementById('resaPcIn'+i);if(pin) pin.style.display='none';
+      ['resaNb','resaPP'].forEach(k=>{const e=document.getElementById(k+i);if(e) e.value='';});
+    }
     getAll(S.PRODUITS).then(allProds=>{
-      const p=allProds.find(x=>x.id===resaLines[i].produitId);
-      resaLines[i].calibre=calibreFromProduit(p);
+      const p=allProds.find(x=>x.id===L.produitId);
+      L.calibre=calibreFromProduit(p);
       const hint=document.getElementById('resaHint'+i); if(hint) hint.innerHTML=renderResaStockHint(p);
+      const bx=document.getElementById('resaPcBox'+i); if(bx) bx.style.display=String(p?.unite||'').toLowerCase()==='kg'?'':'none';
     });
   }
-  else if(f==='q') resaLines[i].qte=parseFloat(el.value)||0;
-  else resaLines[i].prixUnit=parseFloat(el.value)||0;
-  const t=resaLines[i].qte*(resaLines[i].prixUnit||0);const te=document.getElementById('resaT'+i);if(te) te.textContent=Math.round(t).toLocaleString()+' F';
-  const grand=resaLines.reduce((a,l)=>a+(l.removed?0:l.qte*(l.prixUnit||0)),0);
-  document.getElementById('resaTotalDiv').textContent='Total estimé : '+Math.round(grand).toLocaleString()+' FCFA';
+  else if(f==='q') L.qte=parseFloat(el.value)||0;
+  else if(f==='px') L.prixUnit=parseFloat(el.value)||0;
+  else if(f==='pc'){
+    L.piece=!!el.checked;
+    const pin=document.getElementById('resaPcIn'+i);if(pin) pin.style.display=L.piece?'flex':'none';
+    const pe=document.getElementById('resaP'+i);if(pe){pe.readOnly=L.piece;pe.style.background=L.piece?'#f0fdf4':'';}
+  }
+  else if(f==='nb') L.nbPieces=parseFloat(el.value)||0;
+  else if(f==='pp') L.prixPiece=parseFloat(el.value)||0;
+  resaRefreshTotals(i);
 };
 window.rmResaLine = function(i){ const el=document.getElementById('resaL'+i); if(el) el.remove(); resaLines[i]={removed:true}; };
 
@@ -9897,7 +9928,7 @@ window.openReservationModal = async function(id=null){
   document.getElementById('resaRef').value=r?r.ref:('RESA-'+new Date().getFullYear()+'-'+String(Date.now()).slice(-4));
   document.getElementById('resaNotes').value=r?(r.notes||''):'';
   document.getElementById('resaLinesDiv').innerHTML='';
-  if(r && r.lignes && r.lignes.length){ for(const l of r.lignes) await addResaLine(l.produitId,l.qte,l.prixUnit); }
+  if(r && r.lignes && r.lignes.length){ for(const l of r.lignes) await addResaLine(l.produitId,l.qte,l.prixUnit,l); }
   else { document.getElementById('resaTotalDiv').textContent='Total estimé : 0 FCFA'; addResaLine(); }
   openOverlay('mResa');
 };
@@ -9911,8 +9942,9 @@ window.saveReservation = async function(){
   if(!clientId){toast('Client requis','err');return;}
   if(!dateExpiration){toast('Date de validité requise','err');return;}
   const prods=await getAll(S.PRODUITS);
-  const lignes=resaLines.filter(l=>!l.removed&&l.qte>0).map(l=>{const p=prods.find(x=>x.id===l.produitId);return{produitId:l.produitId,designation:p?.nom||'',qte:l.qte,unite:p?.unite||'',prixUnit:l.prixUnit,calibre:l.calibre||''};});
+  const lignes=resaLines.filter(l=>!l.removed&&l.qte>0).map(l=>{const p=prods.find(x=>x.id===l.produitId);const lg={produitId:l.produitId,designation:p?.nom||'',qte:l.qte,unite:p?.unite||'',prixUnit:l.prixUnit,calibre:l.calibre||''};if(l.piece){lg.modeVente='piece';lg.nbPieces=l.nbPieces;lg.prixPiece=l.prixPiece;lg.totalLigne=Math.round(resaLineTotal(l));}return lg;});
   if(!lignes.length){toast('Ajoutez au moins une ligne','err');return;}
+  if(resaLines.some(l=>!l.removed&&l.piece&&(l.nbPieces<=0||l.prixPiece<=0||l.qte<=0))){toast('Vente à la pièce : nb pièces, prix/pièce et poids (kg) requis','err');return;}
   if(id){
     const resas=await getAll(S.RESERVATIONS);const existing=resas.find(x=>x.id===parseInt(id));
     const reactive = statutEffectifResa(existing)==='expiree';
