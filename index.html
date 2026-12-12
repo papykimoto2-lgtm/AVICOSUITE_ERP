@@ -1637,6 +1637,32 @@ h1,h2,h3,.modal h3,.page-header-title,.lot-title,.app-logo h1{font-family:var(--
   </div>
 </div></div>
 
+<div class="overlay" id="mDevis">
+<div class="modal modal-lg">
+  <h3 id="mDevisTitle">Nouveau devis</h3>
+  <input type="hidden" id="devisId">
+  <div class="form-grid" style="margin-bottom:14px">
+    <div class="fg"><label>Client *</label><select id="devisClient"></select></div>
+    <div class="fg"><label>Date du devis</label><input id="devisDate" type="date"></div>
+    <div class="fg"><label>Valable jusqu'au *</label><input id="devisDateExp" type="date"></div>
+    <div class="fg"><label>Référence</label><input id="devisRef"></div>
+    <div class="fg fg-full"><label>Notes</label><textarea id="devisNotes" placeholder="Conditions, précisions…"></textarea></div>
+  </div>
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+    <span style="font-weight:700;font-size:13px">Produits du devis</span>
+    <button class="btn btn-sm btn-gh" onclick="addDevisLine()"><i class="fas fa-plus"></i> Ligne</button>
+  </div>
+  <div style="display:grid;grid-template-columns:2fr 1fr 1fr 1fr 1fr auto;gap:6px;font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase;padding:0 0 4px">
+    <div>Produit</div><div>Calibre</div><div>Qté</div><div>Prix unitaire</div><div>Total</div><div></div>
+  </div>
+  <div id="devisLinesDiv"></div>
+  <div style="text-align:right;font-weight:700;font-size:14px;margin-top:10px" id="devisTotalDiv">Total : 0 FCFA</div>
+  <div class="modal-footer">
+    <button class="btn btn-s" onclick="closeOverlay('mDevis')">Annuler</button>
+    <button class="btn btn-p" onclick="saveDevis()"><i class="fas fa-save"></i> Enregistrer</button>
+  </div>
+</div></div>
+
 <!-- RÉCEPTION MODAL (création ET modification — le mode est piloté par recEditId) -->
 <div class="overlay" id="mRec">
 <div class="modal modal-lg">
@@ -2361,6 +2387,7 @@ const S={
   COUVOIR_ECLOSION:'couvoir_eclosion',// Résultats d'éclosion
   INVENTAIRES:'inventaires_stock',   // Sessions d'inventaire physique (théorique/compté/écarts)
   PAIE:'paie_bulletins',             // Bulletins de paie mensuels (RH)
+  DEVIS:'devis',                     // Devis clients (offres de prix, sans retenue de stock)
   RESERVATIONS:'reservations',       // Réservations produits (stock futur avant commande ferme)
   ECRITURES:'compta_ecritures',       // Écritures comptables SYSCOHADA (journal général)
   RAPPORT_CONFIG:'rapport_config',    // Config envoi auto rapports — lue par l'Edge Function cron serveur
@@ -2406,6 +2433,7 @@ const STORES_DEF=[
   [S.INVENTAIRES,'depotId'],
   [S.PAIE,'staffId'],
   [S.RESERVATIONS,'clientId'],
+  [S.DEVIS,'clientId'],
   [S.RAPPORT_CONFIG,null],
   [S.ECRITURES,'piece'],
   [S.FINBANDE,null]
@@ -9764,6 +9792,7 @@ async function renderDistributionModule(ca){
   if(!canAccessPage('distribution')){ ca.innerHTML='<div class="page-header"><div class="page-header-title">Distribution</div></div><div class="stock-page"><div class="card"><div class="card-bd" style="text-align:center;color:var(--text3);padding:30px">Accès non autorisé.</div></div></div>'; return; }
   const allTabs=[
     {id:'clients',   icon:'fa-user-tie',        label:'Clients'},
+    {id:'devis', icon:'fa-file-signature', label:'Devis'},
     {id:'reservations', icon:'fa-clock',        label:'Réservations'},
     {id:'commandes', icon:'fa-shopping-cart',   label:'Commandes'},
     {id:'livraison', icon:'fa-truck',           label:'Livraison'},
@@ -9787,6 +9816,7 @@ window.switchDistTab=async function(t){
 async function renderDistTab(){
   const el=distCA();if(!el) return;
   if(distTab==='clients') await renderClients(el);
+  else if(distTab==='devis') await renderDevis(el);
   else if(distTab==='reservations') await renderReservations(el);
   else if(distTab==='commandes') await renderCommandes(el);
   else if(distTab==='livraison') await renderLivraisonDistribution(el);
@@ -10086,6 +10116,281 @@ window.envoyerReservationWhatsApp=async function(id){
     +'Prix et disponibilités confirmés à la commande ferme.';
   envoyerWhatsApp(texte,c.tel);
 };
+
+// ══ DEVIS — offres de prix aux clients (sans retenue de stock) ══
+const DEVIS_STATUT_LABEL={active:'En cours',convertie:'Accepté (converti)',annulee:'Refusé / annulé',expiree:'Expiré'};
+const DEVIS_STATUT_CSS={active:'b-bl',convertie:'b-g',annulee:'b-gr',expiree:'b-a'};
+function statutEffectifDevis(r){
+  if(r.statut==='active' && r.dateExpiration && r.dateExpiration < new Date().toISOString().slice(0,10)) return 'expiree';
+  return r.statut;
+}
+async function renderDevis(ca){
+  const[deviss,clients,prods]=await Promise.all([getAll(S.DEVIS),getAll(S.CLIENTS),getAll(S.PRODUITS)]);
+  const enrichies = deviss.map(r=>({...r, statutEff:statutEffectifDevis(r)}));
+  const actives = enrichies.filter(r=>r.statutEff==='active');
+  const valeurActive = actives.reduce((a,r)=>a+(r.lignes||[]).reduce((s,l)=>s+l.qte*(l.prixUnit||0),0),0);
+  const expirentBientot = actives.filter(r=>r.dateExpiration && r.dateExpiration<=new Date(Date.now()+3*86400000).toISOString().slice(0,10));
+  const sorted = enrichies.sort((a,b)=>(b.date||'').localeCompare(a.date||'')||(b.ts||0)-(a.ts||0));
+  const rows = sorted.map(r=>{
+    const c=clients.find(x=>x.id===r.clientId);
+    const total=(r.lignes||[]).reduce((s,l)=>s+l.qte*(l.prixUnit||0),0);
+    const lignesTxt=(r.lignes||[]).map(l=>`${l.designation}${l.calibre&&CALIBRE_TARIFS[l.calibre]?' ('+CALIBRE_TARIFS[l.calibre].label+')':''} ×${l.qte}`).join(', ');
+    const bientot = r.statutEff==='active' && r.dateExpiration && r.dateExpiration<=new Date(Date.now()+3*86400000).toISOString().slice(0,10);
+    return `<tr>
+      <td><strong>${esc(r.ref||'—')}</strong><div style="font-size:10px;color:var(--text3)">${r.date||'—'}</div></td>
+      <td>${esc(c?c.nom:'—')}</td>
+      <td style="font-size:11px;color:var(--text3);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(lignesTxt)}">${esc(lignesTxt)||'—'}</td>
+      <td style="font-weight:700">${Math.round(total).toLocaleString('fr-FR')} F</td>
+      <td>${r.dateExpiration||'—'}${bientot?' <span class="badge b-a" style="font-size:9px">⏰ bientôt</span>':''}</td>
+      <td><span class="badge ${DEVIS_STATUT_CSS[r.statutEff]}">${DEVIS_STATUT_LABEL[r.statutEff]}</span></td>
+      <td style="white-space:nowrap">
+        <button class="btn btn-xs btn-gh" onclick="apercuDevis(${r.id})" title="Aperçu"><i class="fas fa-eye"></i></button>
+        <button class="btn btn-xs btn-gh" onclick="imprimerDevis(${r.id})" title="Imprimer"><i class="fas fa-print"></i></button>
+        ${c&&c.tel?`<button class="btn btn-xs btn-gh" style="color:#25D366" onclick="envoyerDevisWhatsApp(${r.id})" title="Envoyer au client par WhatsApp"><i class="fab fa-whatsapp"></i></button>`:''}
+        ${r.statutEff==='active'?`<button class="btn btn-xs btn-gh" onclick="openDevisModal(${r.id})" title="Modifier"><i class="fas fa-pen"></i></button>
+        <button class="btn btn-xs" style="background:#dcfce7;color:#166534" onclick="convertirDevisEnCommande(${r.id})" title="Accepté : convertir en commande"><i class="fas fa-right-left"></i></button>
+        <button class="btn btn-xs btn-gh" onclick="annulerDevis(${r.id})" title="Annuler"><i class="fas fa-ban"></i></button>`:''}
+        ${r.statutEff==='expiree'?`<button class="btn btn-xs btn-gh" onclick="openDevisModal(${r.id})" title="Modifier / réactiver"><i class="fas fa-pen"></i></button>`:''}
+        ${(r.statutEff==='active'||r.statutEff==='expiree'||r.statutEff==='annulee'||r.statutEff==='convertie')?`<button class="btn-del" onclick="supprimerDevis(${r.id})" title="Supprimer définitivement"><i class="fas fa-trash"></i></button>`:''}
+      </td>
+    </tr>`;
+  }).join('');
+  ca.innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+    <div class="g4" style="flex:1;min-width:280px">
+      <div class="kpi kpi-bl"><div class="kpi-lbl">Devis en cours</div><div class="kpi-val">${actives.length}</div></div>
+      <div class="kpi kpi-g"><div class="kpi-lbl">Valeur en cours</div><div class="kpi-val" style="font-size:14px">${Math.round(valeurActive).toLocaleString('fr-FR')} F</div></div>
+      <div class="kpi ${expirentBientot.length?'kpi-a':''}"><div class="kpi-lbl">Expirent sous 3j</div><div class="kpi-val">${expirentBientot.length}</div></div>
+      <div class="kpi"><div class="kpi-lbl">Total historique</div><div class="kpi-val">${deviss.length}</div></div>
+    </div>
+    <button class="btn btn-p btn-sm" onclick="openDevisModal()"><i class="fas fa-plus"></i> Nouveau devis</button>
+  </div>
+  <div class="card"><div class="card-hd">Devis (${sorted.length})</div><div class="card-bd tbl-wrap"><table class="tbl">
+    <thead><tr><th>Réf./Date</th><th>Client</th><th>Produits</th><th>Montant</th><th>Valable jusqu'au</th><th>Statut</th><th></th></tr></thead>
+    <tbody>${rows||'<tr><td colspan="7" style="text-align:center;color:var(--text3)">Aucun devis</td></tr>'}</tbody></table></div></div>`;
+}
+window.renderDevis = renderDevis;
+
+let devisLines=[];
+let devisStockTot={};
+// Stock disponible (+ calibre dérivé) affiché sous le sélecteur produit d'une ligne réservation.
+function renderDevisStockHint(p){
+  if(!p) return '';
+  const cal = calibreFromProduit(p);
+  const stock = Math.round((devisStockTot[p.id]||0)*100)/100;
+  const alerte = stock<=0;
+  const calTxt = cal ? `Calibre ${esc(CALIBRE_TARIFS[cal]?.label||cal)} — ` : '';
+  return `${calTxt}<span style="color:${alerte?'var(--red)':'inherit'}">Stock dispo : ${stock} ${esc(p.unite||'')}</span>`;
+}
+// Vente à la pièce (par bête) : proposée pour les produits au kg. Qté = poids (kg),
+// total = nb pièces × prix/pièce, PU = prix/kg équivalent (conversion en commande inchangée).
+function devisLineTotal(l){ return l.piece ? (l.nbPieces||0)*(l.prixPiece||0) : (l.qte||0)*(l.prixUnit||0); }
+function devisPieceHtml(idx,l,unite){
+  const show=String(unite||'').toLowerCase()==='kg'||(l&&l.piece);
+  const inp='border:1.5px solid var(--border);border-radius:6px;padding:4px;font-size:11px;width:100%';
+  return `<div id="devisPcBox${idx}" style="${show?'':'display:none;'}margin-top:4px"><label style="font-size:10px;cursor:pointer;color:var(--text2)"><input type="checkbox" ${l&&l.piece?'checked':''} onchange="devisUpd(${idx},'pc',this)"> Vendu à la pièce (par bête)</label><div id="devisPcIn${idx}" style="display:${l&&l.piece?'flex':'none'};gap:4px;margin-top:3px"><input id="devisNb${idx}" type="number" min="0" placeholder="Nb pièces" value="${(l&&l.nbPieces)||''}" onchange="devisUpd(${idx},'nb',this)" style="${inp}"><input id="devisPP${idx}" type="number" min="0" placeholder="Prix/pièce F" value="${(l&&l.prixPiece)||''}" onchange="devisUpd(${idx},'pp',this)" style="${inp}"></div></div>`;
+}
+function devisRefreshTotals(i){
+  const L=devisLines[i];
+  if(L.piece){ L.prixUnit=L.qte>0?devisLineTotal(L)/L.qte:0; const pe=document.getElementById('devisP'+i); if(pe) pe.value=Math.round(L.prixUnit); }
+  const te=document.getElementById('devisT'+i); if(te) te.textContent=Math.round(devisLineTotal(L)).toLocaleString()+' F';
+  const grand=devisLines.reduce((a,l)=>a+(l.removed?0:devisLineTotal(l)),0);
+  document.getElementById('devisTotalDiv').textContent='Total : '+Math.round(grand).toLocaleString()+' FCFA';
+}
+window.addDevisLine = async function(presetProdId,presetQte,presetPrix,presetLine){
+  const allProds = await getAll(S.PRODUITS);
+  // Une réservation porte sur des produits finis vendables (œufs conditionnés, volailles) —
+  // même filtre que les commandes.
+  const prods = allProds.filter(p=>p.stade==='produit_fini');
+  const prodsList = prods.length?prods:allProds;
+  const defProd = presetProdId?(prodsList.find(p=>p.id===presetProdId)||prodsList[0]):prodsList[0];
+  const idx = devisLines.length;
+  const qte = presetQte!=null?presetQte:0;
+  const prix = presetPrix!=null?presetPrix:(defProd?.prix||0);
+  // Le calibre n'est plus saisi séparément : il est dérivé du produit choisi (voir plus haut).
+  const pl=presetLine&&presetLine.modeVente==='piece'?{piece:true,nbPieces:presetLine.nbPieces||0,prixPiece:presetLine.prixPiece||0}:{piece:false,nbPieces:0,prixPiece:0};
+  devisLines.push({produitId:defProd?.id,qte,prixUnit:prix,calibre:calibreFromProduit(defProd),...pl});
+  const div=document.createElement('div');div.id='devisL'+idx;div.style.cssText='display:grid;grid-template-columns:2.3fr 1fr 1fr 1fr auto;gap:6px;align-items:start;padding:7px 0;border-bottom:1px solid var(--border)';
+  const prodOpts = prodsList.map(p=>`<option value="${p.id}" data-px="${p.prix||0}" data-u="${esc(p.unite||'')}" ${p.id===defProd?.id?'selected':''}>${esc(libelleProduitAvecCalibre(p))}</option>`).join('');
+  div.innerHTML=`<div><select onchange="devisUpd(${idx},'p',this)" style="border:1.5px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12px;font-family:inherit;width:100%">${prodOpts}</select><div id="devisHint${idx}" style="font-size:10px;color:var(--text3);margin-top:3px">${renderDevisStockHint(defProd)}</div>${devisPieceHtml(idx,pl.piece?pl:null,defProd?.unite)}</div><input id="devisQ${idx}" type="number" placeholder="Qté" value="${qte||''}" onchange="devisUpd(${idx},'q',this)" style="border:1.5px solid var(--border);border-radius:6px;padding:6px;font-size:12px"><input id="devisP${idx}" type="number" placeholder="Prix unitaire" onchange="devisUpd(${idx},'px',this)" value="${prix}" ${pl.piece?'readonly':''} style="border:1.5px solid var(--border);border-radius:6px;padding:6px;font-size:12px;${pl.piece?'background:#f0fdf4':''}"><div id="devisT${idx}" style="font-weight:700;font-size:12px;color:var(--g2)">${Math.round(pl.piece?pl.nbPieces*pl.prixPiece:qte*prix).toLocaleString()} F</div><button onclick="rmDevisLine(${idx})" style="background:var(--red-bg);color:var(--red);border:none;border-radius:6px;padding:5px 8px;cursor:pointer"><i class="fas fa-times"></i></button>`;
+  document.getElementById('devisLinesDiv').appendChild(div);
+  const grand=devisLines.reduce((a,l)=>a+(l.removed?0:devisLineTotal(l)),0);
+  document.getElementById('devisTotalDiv').textContent='Total : '+Math.round(grand).toLocaleString()+' FCFA';
+};
+window.devisUpd = function(i,f,el){
+  const L=devisLines[i];
+  if(f==='p'){
+    const o=el.options[el.selectedIndex];
+    L.produitId=parseInt(el.value);
+    L.prixUnit=parseFloat(o.dataset.px)||0;
+    L.piece=false;L.nbPieces=0;L.prixPiece=0;
+    const pi=document.getElementById('devisP'+i);if(pi){pi.value=L.prixUnit;pi.readOnly=false;pi.style.background='';}
+    const box=document.getElementById('devisPcBox'+i);
+    if(box){
+      box.style.display=String(o.dataset.u||'').toLowerCase()==='kg'?'':'none';
+      const cb=box.querySelector('input[type=checkbox]');if(cb) cb.checked=false;
+      const pin=document.getElementById('devisPcIn'+i);if(pin) pin.style.display='none';
+      ['devisNb','devisPP'].forEach(k=>{const e=document.getElementById(k+i);if(e) e.value='';});
+    }
+    getAll(S.PRODUITS).then(allProds=>{
+      const p=allProds.find(x=>x.id===L.produitId);
+      L.calibre=calibreFromProduit(p);
+      const hint=document.getElementById('devisHint'+i); if(hint) hint.innerHTML=renderDevisStockHint(p);
+      const bx=document.getElementById('devisPcBox'+i); if(bx) bx.style.display=String(p?.unite||'').toLowerCase()==='kg'?'':'none';
+    });
+  }
+  else if(f==='q') L.qte=parseFloat(el.value)||0;
+  else if(f==='px') L.prixUnit=parseFloat(el.value)||0;
+  else if(f==='pc'){
+    L.piece=!!el.checked;
+    const pin=document.getElementById('devisPcIn'+i);if(pin) pin.style.display=L.piece?'flex':'none';
+    const pe=document.getElementById('devisP'+i);if(pe){pe.readOnly=L.piece;pe.style.background=L.piece?'#f0fdf4':'';}
+  }
+  else if(f==='nb') L.nbPieces=parseFloat(el.value)||0;
+  else if(f==='pp') L.prixPiece=parseFloat(el.value)||0;
+  devisRefreshTotals(i);
+};
+window.rmDevisLine = function(i){ const el=document.getElementById('devisL'+i); if(el) el.remove(); devisLines[i]={removed:true}; };
+
+window.openDevisModal = async function(id=null){
+  const[clients]=await Promise.all([getAll(S.CLIENTS)]);
+  devisStockTot = await getStockTotal();
+  devisLines=[];
+  let r=null;
+  if(id){
+    const deviss=await getAll(S.DEVIS); r=deviss.find(x=>x.id===id);
+    if(!r){toast('Devis introuvable','err');return;}
+    const eff=statutEffectifDevis(r);
+    if(eff!=='active' && eff!=='expiree'){toast('⛔ Seul un devis en cours ou expiré peut être modifié.','err');return;}
+  }
+  document.getElementById('devisId').value=id||'';
+  document.getElementById('mDevisTitle').textContent=id?'Modifier le devis':'Nouveau devis';
+  document.getElementById('devisClient').innerHTML=clients.map(c=>`<option value="${c.id}" ${c.id===(r?r.clientId:null)?'selected':''}>${esc(c.nom)}</option>`).join('');
+  document.getElementById('devisDate').value=r?r.date:new Date().toISOString().slice(0,10);
+  document.getElementById('devisDateExp').value=r?r.dateExpiration:new Date(Date.now()+7*86400000).toISOString().slice(0,10);
+  document.getElementById('devisRef').value=r?r.ref:('DEV-'+new Date().getFullYear()+'-'+String(Date.now()).slice(-4));
+  document.getElementById('devisNotes').value=r?(r.notes||''):'';
+  document.getElementById('devisLinesDiv').innerHTML='';
+  if(r && r.lignes && r.lignes.length){ for(const l of r.lignes) await addDevisLine(l.produitId,l.qte,l.prixUnit,l); }
+  else { document.getElementById('devisTotalDiv').textContent='Total : 0 FCFA'; addDevisLine(); }
+  openOverlay('mDevis');
+};
+window.saveDevis = async function(){
+  const id=document.getElementById('devisId').value;
+  const clientId=parseInt(document.getElementById('devisClient').value);
+  const date=document.getElementById('devisDate').value;
+  const dateExpiration=document.getElementById('devisDateExp').value;
+  const ref=document.getElementById('devisRef').value.trim();
+  const notes=document.getElementById('devisNotes').value.trim();
+  if(!clientId){toast('Client requis','err');return;}
+  if(!dateExpiration){toast('Date de validité requise','err');return;}
+  const prods=await getAll(S.PRODUITS);
+  const lignes=devisLines.filter(l=>!l.removed&&l.qte>0).map(l=>{const p=prods.find(x=>x.id===l.produitId);const lg={produitId:l.produitId,designation:p?.nom||'',qte:l.qte,unite:p?.unite||'',prixUnit:l.prixUnit,calibre:l.calibre||''};if(l.piece){lg.modeVente='piece';lg.nbPieces=l.nbPieces;lg.prixPiece=l.prixPiece;lg.totalLigne=Math.round(devisLineTotal(l));}return lg;});
+  if(!lignes.length){toast('Ajoutez au moins une ligne','err');return;}
+  if(devisLines.some(l=>!l.removed&&l.piece&&(l.nbPieces<=0||l.prixPiece<=0||l.qte<=0))){toast('Vente à la pièce : nb pièces, prix/pièce et poids (kg) requis','err');return;}
+  if(id){
+    const deviss=await getAll(S.DEVIS);const existing=deviss.find(x=>x.id===parseInt(id));
+    const reactive = statutEffectifDevis(existing)==='expiree';
+    await updRec(S.DEVIS,parseInt(id),{...existing,clientId,date,dateExpiration,ref,notes,lignes,statut:reactive?'active':existing.statut});
+    toast(reactive?'✓ Devis modifié et réactivé':'✓ Devis modifié');
+  } else {
+    await addRec(S.DEVIS,{clientId,date,dateExpiration,ref,notes,lignes,statut:'active',operatorId:currentUser?.id||1,ts:Date.now()});
+    toast('✓ Devis enregistré');
+  }
+  closeOverlay('mDevis');await renderDevis(distCA());
+};
+window.annulerDevis = async function(id){
+  if(!confirm('Marquer ce devis refusé / annulé ?')) return;
+  const deviss=await getAll(S.DEVIS);const r=deviss.find(x=>x.id===id);if(!r) return;
+  await updRec(S.DEVIS,id,{...r,statut:'annulee'});
+  toast('Devis annulé');await renderDevis(distCA());
+};
+// Suppression définitive — désormais autorisée quel que soit le statut, à la demande explicite
+// de l'utilisateur. Avertissement renforcé et adapté selon le cas :
+//  - active   : la réservation retenait du stock pour un client, cette retenue disparaît.
+//  - convertie: la commande ferme déjà créée n'est PAS supprimée, seul le lien de traçabilité l'est.
+window.supprimerDevis = async function(id){
+  const deviss=await getAll(S.DEVIS);const r=deviss.find(x=>x.id===id);if(!r){toast('Devis introuvable','err');return;}
+  const eff=statutEffectifDevis(r);
+  let msg='Supprimer définitivement ce devis ? Action irréversible.';
+  if(eff==='active') msg='Ce devis est EN COURS. Supprimer définitivement ? Action irréversible.';
+  else if(eff==='convertie') msg='⚠️ Ce devis a été CONVERTI en commande'+(r.commandeRef?' ('+r.commandeRef+')':'')+'. La commande ne sera pas supprimée, seul le devis d\'origine le sera. Continuer ?';
+  if(!confirm(msg)) return;
+  await delRec(S.DEVIS,id);
+  toast('Devis supprimé');await renderDevis(distCA());
+};
+// Transforme la réservation en commande ferme (statut 'pending', comme toute nouvelle commande) —
+// la réservation est marquée convertie et référence la commande créée, pour traçabilité.
+window.convertirDevisEnCommande = async function(id){
+  const deviss=await getAll(S.DEVIS);const r=deviss.find(x=>x.id===id);if(!r){toast('Devis introuvable','err');return;}
+  if(statutEffectifDevis(r)!=='active'){toast('⛔ Devis non en cours — conversion impossible','err');return;}
+  if(!confirm('Convertir ce devis accepté en commande ferme ?')) return;
+  const ref='CMD-'+new Date().getFullYear()+'-'+String(Date.now()).slice(-4);
+  const saleId=await addRec(S.SALES,{
+    clientId:r.clientId, ref, date:new Date().toISOString().slice(0,10),
+    lignes:r.lignes.map(l=>({...l})), statut:'pending', totalHT:(r.lignes||[]).reduce((a,l)=>a+l.qte*(l.prixUnit||0),0),
+    notes:'Issue du devis '+(r.ref||''), ts:Date.now()
+  });
+  await updRec(S.DEVIS,id,{...r,statut:'convertie',commandeId:saleId,commandeRef:ref});
+  toast('✅ Commande '+ref+' créée à partir du devis');
+  await render();
+};
+
+async function buildDevisHtml(id){
+  const[deviss,clients,cfg]=await Promise.all([getAll(S.DEVIS),getAll(S.CLIENTS),getExploitationSettings()]);
+  const r=deviss.find(x=>x.id===id); if(!r) return null;
+  const c=clients.find(x=>x.id===r.clientId)||{};
+  const statutEff=statutEffectifDevis(r);
+  const total=(r.lignes||[]).reduce((a,l)=>a+l.qte*(l.prixUnit||0),0);
+  const rows=(r.lignes||[]).map(l=>`<tr><td>${esc(l.designation)}${l.calibre&&CALIBRE_TARIFS[l.calibre]?` <span style="font-size:10px;color:#888">(${esc(CALIBRE_TARIFS[l.calibre].label)})</span>`:''}</td><td style="text-align:right">${l.qte} ${esc(l.unite||'')}</td><td style="text-align:right">${(l.prixUnit||0).toLocaleString('fr-FR')}</td><td style="text-align:right">${Math.round(l.qte*(l.prixUnit||0)).toLocaleString('fr-FR')}</td></tr>`).join('');
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(r.ref||'')}</title><style>
+    body{font-family:Arial,sans-serif;font-size:12px;color:#222;margin:0;padding:20px}
+    .doc{max-width:700px;margin:0 auto}
+    .hdr{display:flex;justify-content:space-between;border-bottom:2px solid #2d6a4f;padding-bottom:10px;margin-bottom:14px}
+    .doc-type{font-size:18px;font-weight:800;color:#2d6a4f}
+    .statut{display:inline-block;padding:3px 10px;border-radius:5px;font-weight:700;font-size:11px;margin-top:4px}
+    table{width:100%;border-collapse:collapse;margin:10px 0}
+    td,th{padding:6px 10px;border:1px solid #e5e7eb;font-size:12px;text-align:left}
+    th{background:#f3f4f6}
+    tfoot td{font-weight:800;background:#f9fafb}
+    .preview-bar{position:sticky;top:0;background:#1a5c2a;color:#fff;padding:10px 16px;display:flex;justify-content:space-between;align-items:center;font-size:12px}
+    .preview-bar button{background:#fff;color:#1a5c2a;border:none;border-radius:6px;padding:8px 16px;font-weight:700;cursor:pointer}
+    @media print{.preview-bar{display:none}@page{margin:12mm;size:A4}}
+  </style></head><body>
+  <div class="preview-bar no-print"><span>📄 Aperçu avant impression</span><button onclick="window.print()">🖨️ Imprimer</button></div>
+  <div class="doc">
+    <div class="hdr">${buildEmetteurHeader(cfg)}
+      <div style="text-align:right"><div class="doc-type">DEVIS</div><div style="font-size:11px;color:#888">${esc(r.ref||'')}</div>
+      <span class="statut" style="background:${statutEff==='active'?'#dbeafe':statutEff==='convertie'?'#d8f3dc':'#fee2e2'};color:${statutEff==='active'?'#1e40af':statutEff==='convertie'?'#166534':'#991b1b'}">${DEVIS_STATUT_LABEL[statutEff]}</span></div></div>
+    <table><tr><th>Client</th><td>${esc(c.nom||'—')}</td><th>Téléphone</th><td>${esc(c.tel||'—')}</td></tr>
+    <tr><th>Date du devis</th><td>${r.date||'—'}</td><th>Valable jusqu'au</th><td><strong>${r.dateExpiration||'—'}</strong></td></tr></table>
+    <table><thead><tr><th>Produit</th><th style="text-align:right">Quantité</th><th style="text-align:right">Prix unitaire</th><th style="text-align:right">Total</th></tr></thead>
+    <tbody>${rows||'<tr><td colspan="4" style="text-align:center;color:#999">Aucune ligne</td></tr>'}</tbody>
+    <tfoot><tr><td colspan="3">TOTAL</td><td style="text-align:right">${Math.round(total).toLocaleString('fr-FR')} FCFA</td></tr></tfoot></table>
+    ${r.notes?`<p style="font-size:11px;color:#555"><strong>Notes :</strong> ${esc(r.notes)}</p>`:''}
+    <p style="font-size:10px;color:#888;margin-top:10px">Devis valable jusqu'à la date indiquée, sous réserve de disponibilité des produits.</p>
+  </div></body></html>`;
+}
+window.apercuDevis = async function(id){ const html=await buildDevisHtml(id); if(!html){toast('Introuvable','err');return;} const w=window.open('','_blank','width=800,height=750'); if(!w){toast('Autoriser les pop-ups','err');return;} w.document.write(html);w.document.close(); };
+window.imprimerDevis = window.apercuDevis;
+
+// ── Envoi bon de réservation au client par WhatsApp (numéro du client, pas des destinataires internes) ──
+window.envoyerDevisWhatsApp=async function(id){
+  const[deviss,clients,cfg]=await Promise.all([getAll(S.DEVIS),getAll(S.CLIENTS),getExploitationSettings()]);
+  const r=deviss.find(x=>x.id===id);if(!r){toast('Devis introuvable','err');return;}
+  const c=clients.find(x=>x.id===r.clientId);
+  if(!c||!c.tel){toast('⛔ Aucun numéro de téléphone pour ce client','err');return;}
+  const statutEff=statutEffectifDevis(r);
+  const total=(r.lignes||[]).reduce((a,l)=>a+l.qte*(l.prixUnit||0),0);
+  const lignesTxt=(r.lignes||[]).map(l=>'• '+l.designation+(l.calibre&&CALIBRE_TARIFS[l.calibre]?' ('+CALIBRE_TARIFS[l.calibre].label+')':'')+' × '+l.qte+' — '+Math.round(l.qte*(l.prixUnit||0)).toLocaleString('fr-FR')+' F').join('\n');
+  const texte='📋 *DEVIS*\n'+(r.ref||'')+'\n'+(cfg.nomExploitation||'')+'\n━━━━━━━━━━━━━━━━\n'
+    +'Bonjour '+(c.nom||'')+',\n\nVotre devis :\n'+lignesTxt+'\n\n'
+    +'Total : *'+Math.round(total).toLocaleString('fr-FR')+' F*\n'
+    +'Valable jusqu\'au : '+(r.dateExpiration||'—')+'\n'
+    +'Statut : '+(DEVIS_STATUT_LABEL[statutEff]||statutEff)+'\n\n'
+    +'Devis valable jusqu\'à la date indiquée.';
+  envoyerWhatsApp(texte,c.tel);
+};
+
 
 // ══ LIVRAISON — tableau de bord + historique d'enlèvement (Distribution) ══
 let livrDistDateMin=null, livrDistDateMax=null, livrDistVue='flat';
