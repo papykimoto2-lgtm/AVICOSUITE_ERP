@@ -2176,7 +2176,12 @@ h1,h2,h3,.modal h3,.page-header-title,.lot-title,.app-logo h1{font-family:var(--
       <div class="fg"><label>Poids vif total (kg) *</label><input id="reformePoidsVif" type="number" step="0.5" placeholder="0" oninput="calcReforme()"></div>
       <div class="fg"><label>Rendement carcasse (%)</label><input id="reformeRendCarcasse" type="number" value="74" step="0.5" min="50" max="90" oninput="calcReforme()"></div>
       <div class="fg"><label>Poids carcasse total (kg)</label><input id="reformePoidsCarcasse" type="number" step="0.5" placeholder="0 (auto-calculé)" readonly style="background:#f0fdf4;font-weight:700"></div>
-      <div class="fg"><label>Prix vente carcasse (FCFA/kg)</label><input id="reformePrixCarcasse" type="number" placeholder="0" oninput="calcReforme()"></div>
+      <div class="fg"><label>Mode de vente</label><select id="reformeVenteAbat" onchange="calcReforme()">
+        <option value="kg">Au kg (carcasse)</option>
+        <option value="unite">À l'unité (par bête)</option>
+      </select></div>
+      <div class="fg" id="reformePrixCarcasseRow"><label>Prix vente carcasse (FCFA/kg)</label><input id="reformePrixCarcasse" type="number" min="0" placeholder="0" oninput="calcReforme()"></div>
+      <div class="fg" id="reformePrixUniteRow" style="display:none"><label>Prix de vente par bête (FCFA)</label><input id="reformePrixUnite" type="number" min="0" placeholder="0" oninput="calcReforme()"></div>
       <div class="fg"><label>Dépôt destination viande</label><select id="reformeDepotViande"><option value="">— Aucun —</option></select></div>
       <div class="fg"><label>Pertes / Saisies sanitaires (kg)</label><input id="reformePertesSanit" type="number" step="0.1" placeholder="0"></div>
     </div>
@@ -5994,6 +5999,8 @@ async function renderLotSaisie(lot,kpi,el){
         <div class="fg"><label>Date</label><input type="date" id="aDate" value="${today}"></div>
         <div class="fg"><label>Poids viande (kg)</label><input type="number" id="aPoids" placeholder="0" step="0.5"></div>
         <div class="fg"><label>Nb animaux</label><input type="number" id="aNb" value="${kpi.vivants}"></div>
+        <div class="fg"><label>Mode de vente</label><select id="aVente" onchange="document.getElementById('aPrixLbl').textContent=this.value==='unite'?'Prix par bête (FCFA)':'Prix carcasse (FCFA/kg)'"><option value="kg">Au kg (carcasse)</option><option value="unite">À l'unité (par bête)</option></select></div>
+        <div class="fg"><label id="aPrixLbl">Prix carcasse (FCFA/kg)</label><input type="number" id="aPrix" min="0" placeholder="0"></div>
       </div>
       <div class="form-actions"><button class="btn btn-r" onclick="saveAbattage()"><i class="fas fa-cut"></i> Enregistrer l'abattage</button></div>
     </div></div>`;
@@ -6159,7 +6166,14 @@ window.saveAbattage=async()=>{
   const kg=parseFloat(document.getElementById('aPoids').value)||0;
   const nb=parseInt(document.getElementById('aNb').value)||0;
   if(!date||kg<=0){toast('Date et poids requis','err');return;}
-  await addRec(S.SLAUGHTER,{flockId:lot.id,date,meatKg:kg,nbAnimaux:nb,operatorId:getSjResponsableId()});
+  const vente=document.getElementById('aVente').value==='unite'?'unite':'kg';
+  const prix=parseFloat(document.getElementById('aPrix').value)||0;
+  if(vente==='unite'&&(prix<=0||nb<1)){toast('Prix par bête et nb animaux requis','err');return;}
+  const recette=Math.round(vente==='unite'?nb*prix:kg*prix);
+  const prixKg=vente==='unite'?Math.round(recette/kg):prix;
+  await addRec(S.SLAUGHTER,{flockId:lot.id,date,meatKg:kg,nbAnimaux:nb,operatorId:getSjResponsableId(),venteAbat:vente,prixUnite:vente==='unite'?prix:0,prixKg,recette});
+  if(recette>0) await addRec(S.TRESORERIE,{type:'entree',date,categorie:'vente',
+    libelle:`Abattage lot ${lot.nom||lot.id}`+(vente==='unite'?` (${nb} bêtes à l'unité)`:''),ref:'AUTO',montant:recette,ts:Date.now()});
   // Entrée stock viande — cohérence avec le flux Réforme (S.MVTS)
   const deps=await getAll(S.DEPOTS);
   const depotViande=deps.find(d=>d.type==='viande')||deps[0];
@@ -6173,7 +6187,7 @@ window.saveAbattage=async()=>{
       pViande={id:newId};
     }
     await regMvt({cadre:'abattage',type:'entree',produitId:pViande.id,depotSrcId:null,depotDestId:depotViande.id,
-      quantite:kg,unite:'kg',prixUnit:pViande.prix||0,fournId:null,ref:'AUTO',
+      quantite:kg,unite:'kg',prixUnit:prixKg||pViande.prix||0,fournId:null,ref:'AUTO',
       motif:`Abattage lot ${lot.nom||lot.id}`,date,ts:Date.now()});
   }
   toast(`✓ Abattage — ${kg}kg (stock mis à jour)`);await refreshLot();
@@ -15603,6 +15617,8 @@ window.openReformeModal = async function(flockId, flockType) {
   document.getElementById('reformeRendCarcasse').value = flockType === 'broiler' ? '74' : '65';
   document.getElementById('reformePoidsCarcasse').value = '';
   document.getElementById('reformePrixCarcasse').value = '';
+  document.getElementById('reformePrixUnite').value = '';
+  document.getElementById('reformeVenteAbat').value = 'kg';
   document.getElementById('reformePoidsVivant').value = '';
   document.getElementById('reformePrixVivant').value = '';
   document.getElementById('reformePoidsMoyen').value = '';
@@ -15642,8 +15658,18 @@ window.setReformeMode = function(mode) {
   calcReforme();
 };
 
+// Recette abattage : au kg carcasse ou à l'unité (nb bêtes × prix/bête)
+window.recetteAbattage = function(venteAbat, poidsCarcasse, prixCarcasse, nbTetes, prixUnite) {
+  return venteAbat === 'unite' ? nbTetes * prixUnite : poidsCarcasse * prixCarcasse;
+};
+
 window.calcReforme = function() {
   const mode = document.getElementById('reformeMode').value;
+  const venteAbat = document.getElementById('reformeVenteAbat').value;
+  const unite = venteAbat === 'unite';
+  document.getElementById('reformePrixCarcasseRow').style.display = unite ? 'none' : '';
+  document.getElementById('reformePrixUniteRow').style.display = unite ? '' : 'none';
+  const prixUnite = parseFloat(document.getElementById('reformePrixUnite').value) || 0;
   const nbTetesAbat = parseInt(document.getElementById('reformeNbTetesAbat').value) || 0;
   const nbTetesVivant = parseInt(document.getElementById('reformeNbTetesVivant').value) || 0;
   const nbTetes = mode === 'mixte' ? (nbTetesAbat + nbTetesVivant) : (parseInt(document.getElementById('reformeNbTetes').value) || 0);
@@ -15662,10 +15688,11 @@ window.calcReforme = function() {
     document.getElementById('reformePoidsMoyen').value = Math.round(poidsVivant / nbTetesVivantPourMoyen * 1000);
   }
 
+  const recAbat = recetteAbattage(venteAbat, carcasse, prixCarcasse, mode === 'mixte' ? nbTetesAbat : nbTetes, prixUnite);
   let recette = 0;
-  if (mode === 'abattage') recette = carcasse * prixCarcasse;
+  if (mode === 'abattage') recette = recAbat;
   else if (mode === 'vivant') recette = poidsVivant * prixVivant;
-  else recette = (carcasse * prixCarcasse) + (poidsVivant * prixVivant);
+  else recette = recAbat + (poidsVivant * prixVivant);
 
   const restants = Math.max(0, (kpi?.vivants || 0) - nbTetes);
 
@@ -15703,7 +15730,12 @@ window.saveReforme = async function() {
   const rendement = parseFloat(document.getElementById('reformeRendCarcasse').value) || 74;
   const prixCarcasse = parseFloat(document.getElementById('reformePrixCarcasse').value) || 0;
   const poidsCarcasse = poidsVif * rendement / 100;
+  const venteAbat = document.getElementById('reformeVenteAbat').value === 'unite' ? 'unite' : 'kg';
+  const prixUnite = parseFloat(document.getElementById('reformePrixUnite').value) || 0;
+  const recetteAbat = recetteAbattage(venteAbat, poidsCarcasse, prixCarcasse, nbTetesAbat, prixUnite);
   const pertesSanit = parseFloat(document.getElementById('reformePertesSanit').value) || 0;
+  // Prix/kg effectif (vente à l'unité) : alimente valorisation stock et statistiques aval
+  const prixKgEff = venteAbat === 'unite' ? (poidsCarcasse > 0 ? Math.round(recetteAbat / poidsCarcasse) : 0) : prixCarcasse;
   const depotViandeId = document.getElementById('reformeDepotViande').value ? parseInt(document.getElementById('reformeDepotViande').value) : null;
 
   // Calculs vente vivante
@@ -15713,9 +15745,11 @@ window.saveReforme = async function() {
   const paieMode = document.getElementById('reformePaieMode').value;
 
   let recetteTotale = 0;
-  if (mode === 'abattage') recetteTotale = poidsCarcasse * prixCarcasse;
+  if (mode === 'abattage') recetteTotale = recetteAbat;
   else if (mode === 'vivant') recetteTotale = poidsVivant * prixVivant;
-  else recetteTotale = (poidsCarcasse * prixCarcasse) + (poidsVivant * prixVivant);
+  else recetteTotale = recetteAbat + (poidsVivant * prixVivant);
+
+  if ((mode === 'abattage' || mode === 'mixte') && venteAbat === 'unite' && prixUnite <= 0) { toast('Prix par bête requis', 'err'); return; }
 
   if (mode === 'vivant' || mode === 'mixte') {
     // Enregistrer vente vivante
@@ -15738,8 +15772,9 @@ window.saveReforme = async function() {
     // Enregistrer dans REFORME
     await addRec(S.REFORME, {
       flockId, date, ref, clientId, nbTetes: nbTetesAbat,
-      mode, poidsVif, rendCarcasse: rendement, poidsCarcasse, prixCarcasse,
-      pertesSanit, recetteTotale: poidsCarcasse * prixCarcasse, observations: obs, ts: Date.now()
+      mode, poidsVif, rendCarcasse: rendement, poidsCarcasse, prixCarcasse: prixKgEff,
+      venteAbat, prixUnite: venteAbat === 'unite' ? prixUnite : 0,
+      pertesSanit, recetteTotale: recetteAbat, observations: obs, ts: Date.now()
     });
     // Aussi dans SLAUGHTER pour compatibilité (viaReforme=true : exclu du décompte
     // direct pour éviter le double comptage avec sortiesReforme, cf. computeKPIs/computeFinanceGlobale)
@@ -15758,23 +15793,23 @@ window.saveReforme = async function() {
         const newId = await addRec(S.PRODUITS, {
           nom: nomViandeLot,
           categorie: 'viande', stade: 'produit_fini', depotAffecteId: depotViandeId,
-          unite: 'kg', prix: prixCarcasse || 0, seuil: 0, ref: 'VIA-AUTO'
+          unite: 'kg', prix: prixKgEff || 0, seuil: 0, ref: 'VIA-AUTO'
         });
         pViande = { id: newId };
       }
       await regMvt({cadre:'abattage',
         type: 'entree', produitId: pViande.id, depotSrcId: null, depotDestId: depotViandeId,
-        quantite: Math.max(0, poidsCarcasse - pertesSanit), unite: 'kg', prixUnit: prixCarcasse || 0,
+        quantite: Math.max(0, poidsCarcasse - pertesSanit), unite: 'kg', prixUnit: prixKgEff || 0,
         fournId: null, ref: ref || 'AUTO', motif: `Abattage lot ${window._lot?.nom||flockId}`,
         date, ts: Date.now()
       });
     }
     // Trésorerie
-    if (poidsCarcasse * prixCarcasse > 0) {
+    if (recetteAbat > 0) {
       await addRec(S.TRESORERIE, {
         type: 'entree', date, categorie: 'vente',
-        libelle: `Abattage lot ${window._lot?.nom||flockId}`,
-        ref, montant: poidsCarcasse * prixCarcasse, ts: Date.now()
+        libelle: `Abattage lot ${window._lot?.nom||flockId}` + (venteAbat === 'unite' ? ` (${nbTetesAbat} bêtes à l'unité)` : ''),
+        ref, montant: recetteAbat, ts: Date.now()
       });
     }
   }
