@@ -2190,7 +2190,8 @@ h1,h2,h3,.modal h3,.page-header-title,.lot-title,.app-logo h1{font-family:var(--
   <div class="form-grid" style="margin-bottom:14px">
     <div class="fg"><label>Date *</label><input id="reformeDate" type="date"></div>
     <div class="fg"><label>Référence</label><input id="reformeRef" placeholder="REF-2025-001"></div>
-    <div class="fg"><label>Client / Acheteur</label><select id="reformeClientId"><option value="">— Aucun —</option></select></div>
+    <div class="fg"><label>Client / Acheteur</label><select id="reformeClientId" onchange="if(this.value)document.getElementById('reformeClientNouveau').value=''"><option value="">— Aucun —</option></select>
+      <input id="reformeClientNouveau" placeholder="➕ Absent de la liste ? Saisir son nom" autocomplete="off" style="margin-top:6px" oninput="if(this.value)document.getElementById('reformeClientId').value=''"></div>
     <div class="fg" id="reformeNbTetesRow"><label>Nb animaux sortis *</label><input id="reformeNbTetes" type="number" placeholder="0" min="1" oninput="calcReforme()" onchange="if(window._kpi&&+this.value>window._kpi.vivants){this.value=window._kpi.vivants;calcReforme();toast('Limité à l\'effectif restant','warn')}"></div>
   </div>
 
@@ -16043,6 +16044,7 @@ window.openReformeModal = async function(flockId, flockType) {
   const lot = window._lot;
   document.getElementById('reformeId').value = '';
   window._editSortie = null;
+  { const n = document.getElementById('reformeClientNouveau'); if (n) n.value = ''; }
   document.getElementById('reformeFlockId').value = flockId;
   document.getElementById('reformeFlockType').value = flockType;
   document.getElementById('mReformeTitle').textContent = flockType === 'layer'
@@ -16187,7 +16189,8 @@ window.saveReforme = async function() {
   }
 
   const ref = document.getElementById('reformeRef').value.trim();
-  const clientId = document.getElementById('reformeClientId').value ? parseInt(document.getElementById('reformeClientId').value) : null;
+  let clientId = document.getElementById('reformeClientId').value ? parseInt(document.getElementById('reformeClientId').value) : null;
+  const nouveauClient = (document.getElementById('reformeClientNouveau')?.value || '').trim().replace(/\s+/g, ' ');
   const obs = document.getElementById('reformeObs').value.trim();
 
   // Calculs abattage
@@ -16222,6 +16225,16 @@ window.saveReforme = async function() {
 
   if ((mode === 'vivant' || mode === 'mixte') && venteViv === 'unite' && prixUniteViv <= 0) { toast('Prix par bête requis (vente vivante)', 'err'); return; }
   if ((mode === 'abattage' || mode === 'mixte') && venteAbat === 'unite' && prixUnite <= 0) { toast('Prix par bête requis', 'err'); return; }
+
+  // Client saisi directement : réutilise un client existant de même nom, sinon le crée
+  if (!clientId && nouveauClient) {
+    const existant = (await getAll(S.CLIENTS)).find(c => (c.nom || '').trim().toLowerCase() === nouveauClient.toLowerCase());
+    if (existant) clientId = existant.id;
+    else {
+      clientId = await addRec(S.CLIENTS, { nom: nouveauClient, type: 'detail', contact: '', tel: '', email: '', ville: '', ncc: '', paie: 'comptant', credit: 0, adresse: '', notes: 'Créé depuis une sortie de lot' });
+      toast('✓ Client « ' + nouveauClient + ' » créé');
+    }
+  }
 
   // Modification : on retire l'ancienne sortie (et ses mouvements/trésorerie) une fois les validations passées
   if (window._editSortie) { await purgeSortie(window._editSortie); window._editSortie = null; }
