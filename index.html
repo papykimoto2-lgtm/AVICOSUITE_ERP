@@ -8957,7 +8957,7 @@ async function openBCModal(fournId=null, editId=null){
   document.getElementById('bcComment').value=bc?(bc.commentaire||''):'';
   document.getElementById('bcLinesDiv').innerHTML='';
   if(bc && bc.lignes && bc.lignes.length){
-    for(const l of bc.lignes) await addBCLine(l.produitId,l.qte,l.prixUnit);
+    for(const l of bc.lignes) await addBCLine(l.produitId,l.qte,l.prixUnit,l);
   } else {
     document.getElementById('bcTotalDiv').textContent='Total : 0 FCFA';
     addBCLine();
@@ -8965,7 +8965,22 @@ async function openBCModal(fournId=null, editId=null){
   openOverlay('mBC');
 }
 window.openBCModal=openBCModal;
-async function addBCLine(presetProdId,presetQte,presetPrix){
+// Achat à la pièce (par bête) : proposé pour les produits au kg. Qté = poids (kg, sert au stock/réception),
+// total = nb pièces × prix/pièce, Prix = prix/kg équivalent (réceptions, paiements, FNE inchangés).
+function bcLineTotal(l){return l.piece?(l.nbPieces||0)*(l.prixPiece||0):(l.qte||0)*(l.prixUnit||0);}
+function bcPieceHtml(idx,l,unite){
+  const show=String(unite||'').toLowerCase()==='kg'||(l&&l.piece);
+  const inp='border:1.5px solid var(--border);border-radius:6px;padding:4px;font-size:11px;width:100%';
+  return `<div id="bcPcBox${idx}" style="${show?'':'display:none;'}margin-top:4px"><label style="font-size:10px;cursor:pointer;color:var(--text2)"><input type="checkbox" ${l&&l.piece?'checked':''} onchange="bcUpd(${idx},'pc',this)"> Acheté à la pièce (par bête)</label><div id="bcPcIn${idx}" style="display:${l&&l.piece?'flex':'none'};gap:4px;margin-top:3px"><input id="bcNb${idx}" type="number" min="0" placeholder="Nb pièces" value="${(l&&l.nbPieces)||''}" onchange="bcUpd(${idx},'nb',this)" style="${inp}"><input id="bcPP${idx}" type="number" min="0" placeholder="Prix/pièce F" value="${(l&&l.prixPiece)||''}" onchange="bcUpd(${idx},'pp',this)" style="${inp}"></div></div>`;
+}
+function bcRefresh(i){
+  const L=bcLines[i];
+  if(L.piece){L.prixUnit=L.qte>0?bcLineTotal(L)/L.qte:0;const pe=document.getElementById('bcP'+i);if(pe) pe.value=Math.round(L.prixUnit);}
+  const te=document.getElementById('bcT'+i);if(te) te.textContent=Math.round(bcLineTotal(L)).toLocaleString()+' F';
+  const grand=bcLines.reduce((a,l)=>a+(l.removed?0:bcLineTotal(l)),0);
+  const tot=document.getElementById('bcTotalDiv');if(tot) tot.textContent='Total : '+Math.round(grand).toLocaleString()+' FCFA';
+}
+async function addBCLine(presetProdId,presetQte,presetPrix,presetLine){
   const allProds=await getAll(S.PRODUITS);
   // Un bon de commande fournisseur porte sur des matières premières/consommables/encours —
   // pas sur les produits finis (plateaux, cartons, viande), qui sont des sorties de production
@@ -8976,22 +8991,48 @@ async function addBCLine(presetProdId,presetQte,presetPrix){
   const idx=bcLines.length;
   const qte=presetQte!=null?presetQte:0;
   const prix=presetPrix!=null?presetPrix:(defProd?.prix||0);
-  bcLines.push({produitId:defProd?.id,qte,prixUnit:prix});
-  const div=document.createElement('div');div.id='bcL'+idx;div.style.cssText='display:grid;grid-template-columns:2fr 1fr 1fr 1fr auto;gap:6px;align-items:center;padding:7px 0;border-bottom:1px solid var(--border)';
-  div.innerHTML=`<select onchange="bcUpd(${idx},'p',this)" style="border:1.5px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12px;font-family:inherit">${prodsList.map(p=>`<option value="${p.id}" data-px="${p.prix||0}" data-u="${p.unite}" ${p.id===defProd?.id?'selected':''}>${p.nom}</option>`).join('')}</select><input type="number" placeholder="Qté" value="${qte||''}" onchange="bcUpd(${idx},'q',this)" style="border:1.5px solid var(--border);border-radius:6px;padding:6px;font-size:12px"><input type="number" placeholder="Prix" onchange="bcUpd(${idx},'px',this)" value="${prix}" style="border:1.5px solid var(--border);border-radius:6px;padding:6px;font-size:12px"><div id="bcT${idx}" style="font-weight:700;font-size:12px;color:var(--g2)">${Math.round(qte*prix).toLocaleString()} F</div><button onclick="rmBCLine(${idx})" style="background:var(--red-bg);color:var(--red);border:none;border-radius:6px;padding:5px 8px;cursor:pointer"><i class="fas fa-times"></i></button>`;
+  const pl=presetLine&&presetLine.modeAchat==='piece'?{piece:true,nbPieces:presetLine.nbPieces||0,prixPiece:presetLine.prixPiece||0}:{piece:false,nbPieces:0,prixPiece:0};
+  bcLines.push({produitId:defProd?.id,qte,prixUnit:prix,...pl});
+  const div=document.createElement('div');div.id='bcL'+idx;div.style.cssText='display:grid;grid-template-columns:2fr 1fr 1fr 1fr auto;gap:6px;align-items:start;padding:7px 0;border-bottom:1px solid var(--border)';
+  div.innerHTML=`<div><select onchange="bcUpd(${idx},'p',this)" style="border:1.5px solid var(--border);border-radius:6px;padding:6px 8px;font-size:12px;font-family:inherit;width:100%">${prodsList.map(p=>`<option value="${p.id}" data-px="${p.prix||0}" data-u="${p.unite}" ${p.id===defProd?.id?'selected':''}>${p.nom}</option>`).join('')}</select>${bcPieceHtml(idx,pl.piece?pl:null,defProd?.unite)}</div><input id="bcQ${idx}" type="number" placeholder="Qté" value="${qte||''}" onchange="bcUpd(${idx},'q',this)" style="border:1.5px solid var(--border);border-radius:6px;padding:6px;font-size:12px"><input id="bcP${idx}" type="number" placeholder="Prix" onchange="bcUpd(${idx},'px',this)" value="${prix}" ${pl.piece?'readonly':''} style="border:1.5px solid var(--border);border-radius:6px;padding:6px;font-size:12px;${pl.piece?'background:#f0fdf4':''}"><div id="bcT${idx}" style="font-weight:700;font-size:12px;color:var(--g2)">${Math.round(pl.piece?pl.nbPieces*pl.prixPiece:qte*prix).toLocaleString()} F</div><button onclick="rmBCLine(${idx})" style="background:var(--red-bg);color:var(--red);border:none;border-radius:6px;padding:5px 8px;cursor:pointer"><i class="fas fa-times"></i></button>`;
   document.getElementById('bcLinesDiv').appendChild(div);
-  const grand=bcLines.reduce((a,l)=>a+l.qte*(l.prixUnit||0),0);
+  const grand=bcLines.reduce((a,l)=>a+(l.removed?0:bcLineTotal(l)),0);
   const totEl=document.getElementById('bcTotalDiv'); if(totEl) totEl.textContent='Total : '+Math.round(grand).toLocaleString()+' FCFA';
 }
 window.addBCLine=addBCLine;
-function bcUpd(i,f,el){if(f==='p'){const o=el.options[el.selectedIndex];bcLines[i].produitId=parseInt(el.value);bcLines[i].prixUnit=parseFloat(o.dataset.px)||0;const pi=document.getElementById('bcL'+i)?.querySelectorAll('input')[1];if(pi) pi.value=bcLines[i].prixUnit;}else if(f==='q') bcLines[i].qte=parseFloat(el.value)||0;else bcLines[i].prixUnit=parseFloat(el.value)||0;const t=bcLines[i].qte*(bcLines[i].prixUnit||0);const te=document.getElementById('bcT'+i);if(te) te.textContent=Math.round(t).toLocaleString()+' F';const grand=bcLines.reduce((a,l)=>a+l.qte*(l.prixUnit||0),0);document.getElementById('bcTotalDiv').textContent='Total : '+Math.round(grand).toLocaleString()+' FCFA';}
+function bcUpd(i,f,el){
+  const L=bcLines[i];
+  if(f==='p'){
+    const o=el.options[el.selectedIndex];
+    L.produitId=parseInt(el.value);L.prixUnit=parseFloat(o.dataset.px)||0;L.piece=false;L.nbPieces=0;L.prixPiece=0;
+    const pi=document.getElementById('bcP'+i);if(pi){pi.value=L.prixUnit;pi.readOnly=false;pi.style.background='';}
+    const box=document.getElementById('bcPcBox'+i);
+    if(box){
+      box.style.display=String(o.dataset.u||'').toLowerCase()==='kg'?'':'none';
+      const cb=box.querySelector('input[type=checkbox]');if(cb) cb.checked=false;
+      const pin=document.getElementById('bcPcIn'+i);if(pin) pin.style.display='none';
+      ['bcNb','bcPP'].forEach(k=>{const e=document.getElementById(k+i);if(e) e.value='';});
+    }
+  }
+  else if(f==='q') L.qte=parseFloat(el.value)||0;
+  else if(f==='px') L.prixUnit=parseFloat(el.value)||0;
+  else if(f==='pc'){
+    L.piece=!!el.checked;
+    const pin=document.getElementById('bcPcIn'+i);if(pin) pin.style.display=L.piece?'flex':'none';
+    const pe=document.getElementById('bcP'+i);if(pe){pe.readOnly=L.piece;pe.style.background=L.piece?'#f0fdf4':'';}
+  }
+  else if(f==='nb') L.nbPieces=parseFloat(el.value)||0;
+  else if(f==='pp') L.prixPiece=parseFloat(el.value)||0;
+  bcRefresh(i);
+}
 window.bcUpd=bcUpd;
 function rmBCLine(i){const el=document.getElementById('bcL'+i);if(el) el.remove();bcLines[i]={removed:true};}
 window.rmBCLine=rmBCLine;
 async function saveBC(statut){
   const fournId=parseInt(document.getElementById('bcFourn').value);const date=document.getElementById('bcDate').value;const dateLiv=document.getElementById('bcDateLiv').value;const ref=document.getElementById('bcRef').value.trim();const comment=document.getElementById('bcComment').value.trim();
-  const prods=await getAll(S.PRODUITS);const lignes=bcLines.filter(l=>!l.removed&&l.qte>0).map(l=>{const p=prods.find(x=>x.id===l.produitId);return{produitId:l.produitId,designation:p?.nom||'',qte:l.qte,unite:p?.unite||'',prixUnit:l.prixUnit,qteLivree:0};});
+  const prods=await getAll(S.PRODUITS);const lignes=bcLines.filter(l=>!l.removed&&l.qte>0).map(l=>{const p=prods.find(x=>x.id===l.produitId);const lg={produitId:l.produitId,designation:p?.nom||'',qte:l.qte,unite:p?.unite||'',prixUnit:l.prixUnit,qteLivree:0};if(l.piece){lg.modeAchat='piece';lg.nbPieces=l.nbPieces;lg.prixPiece=l.prixPiece;}return lg;});
   if(!lignes.length){toast('Ajoutez au moins une ligne','err');return;}
+  if(bcLines.some(l=>!l.removed&&l.piece&&(l.nbPieces<=0||l.prixPiece<=0||l.qte<=0))){toast('Achat à la pièce : nb pièces, prix/pièce et poids (kg) requis','err');return;}
   const totalHT=lignes.reduce((a,l)=>a+l.qte*l.prixUnit,0);
   if(bcEditId){
     await updRec(S.BCS,bcEditId,{fournId,ref,date,dateLiv,statut,lignes,commentaire:comment,totalHT});
